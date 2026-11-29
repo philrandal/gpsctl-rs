@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "2.1.0";
+pub const VERSION: &str = "2.2.0";
 
 type Chain = Vec<String>;
 
@@ -113,7 +113,7 @@ const DEFS: [Def; 23] = [
 const ADDED_INFO: &str = "Additional information:\n\
 \n\
 \x20 Query types:\n\
-\x20   fix         returns position, altitude, and time information\n\
+\x20   fix         returns position, altitude, time and time pulse information\n\
 \x20   version     returns hardware and software version of the GPS\n\
 \x20   config      returns GPS configuration information\n\
 \x20   satellites  returns currently visible satellite information from the GPS\n\
@@ -543,8 +543,25 @@ fn action_autobaud(s: &mut Session) -> Result<(), Chain> {
     // right rate.  So for UBX, first listen at each rate, sending nothing, for the receiver's own NMEA, and poll only
     // at the rate where that is heard.  A receiver with NMEA off says nothing, and then we fall back to polling at
     // every rate...
+    //
+    // The expected rate (-B) comes before even that: one poll there finds a receiver that is already at that rate, whether
+    // or not its NMEA output is on.  A miss costs the receiver one short message...
+    let mut sweep_first = first_baud;     // the rate the polling sweep tries first (0 for none)
     let mut found_passively = None;
-    if method == SyncMethod::Ubx {
+    if method == SyncMethod::Ubx && first_baud > 0 {
+        if verbosity >= 2 { println!("Probing the expected {first_baud} baud with a single UBX poll first..."); }
+        match sync::auto_baud(s.u.as_mut().unwrap(), first_baud, first_baud, first_baud, SyncMethod::Probe, |_| {}) {
+            Ok(b) => {
+                if verbosity >= 1 { println!("Synchronized on {b} baud..."); }
+                found_passively = Some(b);
+            }
+            Err(_) => {
+                if verbosity >= 1 { println!("No answer at {first_baud} baud; trying the other rates..."); }
+                sweep_first = 0;          // the sweep needn't poll there a second time
+            }
+        }
+    }
+    if method == SyncMethod::Ubx && found_passively.is_none() {
         if verbosity >= 2 { println!("Listening for the receiver's NMEA output first (nothing is sent)..."); }
         // (autoBaudRate() says which rates it will try, each rate as it is tried, and the one that worked)
         if verbosity >= 1 { println!("{}", trying_message(first_baud, max_baud, min_baud)); }
@@ -576,8 +593,8 @@ fn action_autobaud(s: &mut Session) -> Result<(), Chain> {
     let found = match found_passively {
         Some(b) => Ok(b),
         None => {
-            if verbosity >= 1 { println!("{}", trying_message(first_baud, max_baud, min_baud)); }
-            let r = sync::auto_baud(s.u.as_mut().unwrap(), min_baud, max_baud, first_baud, method, |b| {
+            if verbosity >= 1 { println!("{}", trying_message(sweep_first, max_baud, min_baud)); }
+            let r = sync::auto_baud(s.u.as_mut().unwrap(), min_baud, max_baud, sweep_first, method, |b| {
                 if verbosity >= 2 { println!("Trying {b} baud..."); }
             });
             if let Ok(b) = r {
@@ -666,7 +683,7 @@ fn action_query(s: &mut Session) -> Result<(), Chain> {
     let json = s.cd.json;
     let u = s.u.as_mut().unwrap();
     let text = match s.cd.query {
-        Query::Fix => queries::get_fix(u).map(|f| queries::fix_text(&f, json)).map_err(|c| wrap("Problem obtaining fix from GPS", c)),
+        Query::Fix => queries::get_fix(u, s.cd.verbosity).map(|(f, tp)| queries::fix_text(&f, tp.as_ref(), json)).map_err(|c| wrap("Problem obtaining fix from GPS", c)),
         Query::Version => queries::get_version(u).map(|v| { v.warn_if_not_m8(); queries::version_text(&v, json) }).map_err(|c| wrap("Problem obtaining version information from GPS", c)),
         Query::Satellites => queries::get_satellites(u).map(|v| queries::satellites_text(&v, json)).map_err(|c| wrap("Problem obtaining satellites information from GPS", c)),
         Query::Config => queries::get_config(u).map(|c| queries::config_text(&c, json)).map_err(|c| wrap("Problem obtaining configuration information from GPS", c)),

@@ -34,12 +34,13 @@ sats = u32(1) + bytes([1, 5, 0, 0]) + b"".join([
 gnss = bytes.fromhex("00202007" "00081000 01000101" "01010300 00000101" "02040800 01000101" "03081000 00000101" "04000800 00000103" "05000300 00000105" "06080e00 00000101")
 nav5 = bytes.fromhex("ffff0202" "00000000" "01000000" "1400" "6400" "6400" "2800" "2800" "003c0814" "0000" "0000" "03" "0000000000")  # 36 bytes
 tp5 = bytes.fromhex("0001000038001400" "40420f00" "40420f00" "00000000" "20a10700" "00000000" "77000000")
+def timtp(qerr=-1681, flags=3): return u32(123456000) + u32(0) + i32(qerr) + u16(2400) + bytes([flags, 0x01])   # TIM-TP: towMS, towSubMS, qErr (ps), week, flags, refInfo
 prt = bytes.fromhex("0100" "0000" "d0080000" "00c20100" "0700" "0300" "0000" "0000")
 nmea = bytes.fromhex("00410000" "00000000" "00000100" "00000000" "00000000")
 KEYS = {
     "0a04": monver, "0107": pvt(), "0135": sats, "0613": bytes.fromhex("1f000000"), "063e": gnss, "0624": nav5, "0631": tp5,
     "0608": bytes.fromhex("e80301000100"), "0686": bytes.fromhex("00010a0005000000"), "0600": prt, "0617": nmea,
-    "0601": bytes.fromhex("f0000001000101" "00"), "0609": b"\0", "0604": b"\0",
+    "0601": bytes.fromhex("f0000001000101" "00"), "0609": b"\0", "0604": b"\0", "0d01": timtp(),
 }
 
 def run(tool, args, env_extra, keys, stateful, timeout=60):
@@ -118,6 +119,7 @@ S("autobaud unconfirmable", P + ["-a", "-vv"], {**KEYS, "0600": b"-"})
 def at(b): return {**KEYS, "0600": prt[:8] + u32(b) + prt[12:]}
 S("autobaud newbaud first hit", P + ["-a", "-vv", "-B", "115200"], at(115200), env={"FAKE_BAUD": "115200"})
 S("autobaud newbaud first hit -v", P + ["-a", "-v", "-B", "115200"], at(115200), env={"FAKE_BAUD": "115200"})
+S("autobaud newbaud probe quiet", P + ["-q", "-a", "-B", "115200"], at(115200), env={"FAKE_BAUD": "115200"})
 S("autobaud newbaud outside range", P + ["-a", "-vv", "-B", "115200", "-X", "57600"], at(115200), env={"FAKE_BAUD": "115200"})
 S("autobaud maxbaud", P + ["-a", "-vv", "-X", "115200"], at(57600), env={"FAKE_BAUD": "57600"})
 S("autobaud min and max", P + ["-a", "-v", "-M", "57600", "-X", "115200"], at(57600), env={"FAKE_BAUD": "57600"})
@@ -132,6 +134,12 @@ S("echo 1", P + ["-e1"]); S("echo=1 vv", P + ["--echo=1", "-vv"])
 S("quiet query", P + ["-q", "-Q", "version"])
 S("silent receiver", P + ["-Q", "version"], {**KEYS, "0a04": b"-"})
 S("silent receiver vv", P + ["-Q", "version", "-vv"], {**KEYS, "0a04": b"-"})
+S("fix time pulse gnss", P + ["-Q", "fix"], {**KEYS, "0d01": timtp(qerr=2500, flags=0)})
+S("fix time pulse utc not available", P + ["-Q", "fix"], {**KEYS, "0d01": timtp(qerr=0, flags=1)})
+S("fix time pulse json", P + ["-Q", "fix", "-j"]); S("fix time pulse json gnss", P + ["-Q", "fix", "-j"], {**KEYS, "0d01": timtp(qerr=-42000, flags=2)})
+S("fix time pulse -vv", P + ["-Q", "fix", "-vv"])
+S("fix no time pulse -vv", P + ["-Q", "fix", "-vv"], {**KEYS, "0d01": b"-"}); S("fix no time pulse json", P + ["-Q", "fix", "-j"], {**KEYS, "0d01": b"-"})
+S("fix short time pulse", P + ["-Q", "fix"], {**KEYS, "0d01": b"\0" * 8})
 S("silent fix", P + ["-Q", "fix"], {**KEYS, "0107": b"-"}); S("silent version", P + ["-Q", "version"], {**KEYS, "0a04": b"-"}); S("silent sats", P + ["-Q", "satellites"], {**KEYS, "0135": b"-"})
 S("silent cfg", P + ["-Q", "config", "-vv"], {**KEYS, "0613": b"-"})
 S("bad baud", P + ["-b", "1234"]); S("bad baud text", P + ["-b", "abc"]); S("big baud", P + ["-b", "99999999999"])

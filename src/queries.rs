@@ -11,6 +11,8 @@ const NAV_PVT_MAX_MS: u64 = 2000;
 const NAV_SAT_MAX_MS: u64 = 2000;
 const MON_VER_MAX_MS: u64 = 2000;
 const CFG_NAV5_MAX_MS: u64 = 2000;
+const TIM_TP_MAX_MS: u64 = 1000;
+const TIM_TP_BODY_SIZE: usize = 16;
 const CFG_MAX_MS: u64 = 1000; // CFG-ANT, -GNSS, -PRT, -NMEA, -TP5, -RATE, -PMS and -MSG all use 1000
 
 /// An error with its causes, outermost first (gpsctl's slReturn chains): at verbosity 1 only the last one (the root
@@ -40,10 +42,36 @@ fn size_error(name: &str, got: usize) -> Chain {
 // ---------------------------------------------------------------------------------------------------------------
 // getting the data
 
-pub fn get_fix<T: Transport>(u: &mut Ubx<T>) -> Result<nav_pvt::Fix, Chain> {
+/// What UBX-TIM-TP says about the time pulse: the quantization error of the next edge, the time base, and whether UTC
+/// parameters are available.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct TimePulse {
+    pub qerr_ps: i32,
+    pub utc_base: bool,
+    pub utc_available: bool,
+}
+
+/// ubxGetFix(): NAV-PVT, then TIM-TP.  The time pulse details are an extra: a receiver that doesn't answer is reported on
+/// without them (at -vv the reason is printed), and that is not an error.
+pub fn get_fix<T: Transport>(u: &mut Ubx<T>, verbosity: i32) -> Result<(nav_pvt::Fix, Option<TimePulse>), Chain> {
     let body = u.poll(nav_pvt::CLASS, nav_pvt::ID, &[], NAV_PVT_MAX_MS).map_err(|e| poll_chain(vec![], e))?;
     // nav_pvt::decode also applies correct_time() when the receiver's time is valid, like ubxGetFix()
-    nav_pvt::decode(&body).map_err(|e| size_error("NAV_PVT", e.0))
+    let fix = nav_pvt::decode(&body).map_err(|e| size_error("NAV_PVT", e.0))?;
+    let tp = match u.poll(0x0D, 0x01, &[], TIM_TP_MAX_MS) {
+        Ok(b) if b.len() >= TIM_TP_BODY_SIZE => Some(TimePulse {
+            qerr_ps: i32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+            utc_base: b[14] & 1 != 0,
+            utc_available: b[14] & 2 != 0,
+        }),
+        Ok(_) => None,
+        Err(e) => {
+            if verbosity >= 2 {
+                println!("No time pulse information (TIM-TP) from the GPS: {}", poll_chain(vec![], e)[0]);
+            }
+            None
+        }
+    };
+    Ok((fix, tp))
 }
 
 pub fn get_version<T: Transport>(u: &mut Ubx<T>) -> Result<mon_ver::Version, Chain> {
@@ -384,7 +412,7 @@ fn obj(fields: Vec<(&str, J)>) -> J { J::Obj(fields.into_iter().map(|(k, v)| (k.
 // ---------------------------------------------------------------------------------------------------------------
 // output (what doFixQuery() etc. print): each returns the text including its final newline
 
-pub fn fix_text(f: &nav_pvt::Fix, json: bool) -> String {
+pub fn fix_text(f: &nav_pvt::Fix, tp: Option<&TimePulse>, json: bool) -> String {
     let msl_height_feet = 0.00328084 * f.height_above_sea_level_mm as f64;
     let height_accuracy_feet = 0.00328084 * f.height_accuracy_mm as f64;
     let horizontal_accuracy_feet = 0.00328084 * f.horizontal_accuracy_mm as f64;
@@ -411,8 +439,15 @@ pub fn fix_text(f: &nav_pvt::Fix, json: bool) -> String {
             ("minute", num(f.minute)), ("second", num(f.second)), ("accuracy_ns", num(f.time_accuracy_ns)),
             ("valid", J::Bool(f.time_valid)), ("resolved", J::Bool(f.time_resolved)),
         ]);
-        let root = obj(vec![("fix", fix), ("number_of_satellites_used", num(f.number_of_satellites_used)), ("time", time)]);
-        return format!("{}\n", root.print());
+        let mut fields = vec![("fix", fix), ("number_of_satellites_used", num(f.number_of_satellites_used)), ("time", time)];
+        if let Some(t) = tp {
+            fields.push(("time_pulse", obj(vec![
+                ("quantization_error_ps", num(t.qerr_ps)),
+                ("time_base", J::Str(if t.utc_base { "UTC" } else { "GNSS" }.to_string())),
+                ("utc_available", J::Bool(t.utc_available)),
+            ])));
+        }
+        return format!("{}\n", obj(fields).print());
     }
 
     let mut s = String::new();
@@ -438,6 +473,12 @@ pub fn fix_text(f: &nav_pvt::Fix, json: bool) -> String {
         "   Accuracy: time ({} ns), height (+/-{:.3} feet), position (+/-{:.3} feet), heading(+/-{:.3} degrees), speed(+/-{:.3} mph)\n",
         f.time_accuracy_ns, height_accuracy_feet, horizontal_accuracy_feet, f.heading_accuracy_deg, speed_accuracy_mph
     );
+    if let Some(t) = tp {
+        s += &format!(
+            " Time pulse: next edge quantization error {:+.3} ns, time base {}, UTC parameters {}\n",
+            t.qerr_ps as f64 / 1000.0, if t.utc_base { "UTC" } else { "GNSS" }, if t.utc_available { "available" } else { "not available" }
+        );
+    }
     s
 }
 
