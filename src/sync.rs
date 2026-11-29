@@ -13,6 +13,9 @@ pub enum SyncMethod {
     /// Autobaud's first pass for a UBX receiver (passiveBaudRateSynchronizer() in gpsctl): listens for a valid NMEA
     /// sentence, sending nothing, for at most `PASSIVE_LISTEN_MS`.  Never chosen by the user.
     Passive,
+    /// Autobaud's first test of the expected (-B) rate for a UBX receiver (ubxProbe() in gpsctl): a single MON-VER poll,
+    /// so a wrong guess costs the receiver one short message.  Never chosen by the user.
+    Probe,
 }
 
 /// The longest the passive pass listens at one rate; a receiver with NMEA on sends something every second or so.
@@ -117,12 +120,19 @@ pub fn ubx_sync<T: Transport>(u: &mut Ubx<T>, max_ms: u64, baud: u32) -> Result<
     Ok(false)
 }
 
+/// One MON-VER poll, answered or not (ubxProbe()): for asking whether the receiver is at an expected baud rate.
+pub fn ubx_probe<T: Transport>(u: &mut Ubx<T>, baud: u32) -> Result<bool, String> {
+    u.flush_rx().map_err(|e| format!("could not flush receiver prior to probing: {e}"))?;
+    Ok(u.poll(0x0A, 0x04, &[], ubx_poll_ms(baud)).is_ok())
+}
+
 pub fn sync<T: Transport>(u: &mut Ubx<T>, method: SyncMethod, max_ms: u64, baud: u32) -> Result<bool, String> {
     match method {
         SyncMethod::Ascii => ascii_sync(u, max_ms),
         SyncMethod::Nmea => nmea_sync(u, max_ms),
         SyncMethod::Ubx => ubx_sync(u, max_ms, baud),
         SyncMethod::Passive => nmea_sync(u, max_ms.min(PASSIVE_LISTEN_MS)),
+        SyncMethod::Probe => ubx_probe(u, baud),
     }
 }
 
@@ -278,6 +288,20 @@ mod tests {
         assert_eq!(auto_baud_order(9600, 115200, 0), vec![115200, 57600, 38400, 19200, 9600]);
         assert_eq!(auto_baud_order(38400, 115200, 9600), vec![9600, 115200, 57600, 38400]); // first rate outside the range
         assert_eq!(auto_baud_order(115200, 115200, 0), vec![115200]);
+    }
+
+    #[test]
+    fn probe_sends_one_poll_and_works_with_nmea_off() {
+        // a receiver at the expected rate with NMEA off answers the single poll
+        let mut u = Ubx::new(Sim::at_baud(115200, Kind::Ubx));
+        let mut tried = vec![];
+        assert_eq!(auto_baud(&mut u, 115200, 115200, 115200, SyncMethod::Probe, |b| tried.push(b)), Ok(115200));
+        assert_eq!(tried, vec![115200]);
+        // a receiver at another rate is sent exactly one poll (an 8-byte MON-VER request) and one timeout is spent
+        let mut u = Ubx::new(Sim::at_baud(57600, Kind::Ubx));
+        let e = auto_baud(&mut u, 115200, 115200, 115200, SyncMethod::Probe, |_| {}).unwrap_err();
+        assert_eq!(e, "could not synchronize at any baud rate from 115200 to 115200");
+        assert_eq!(u.t.bytes_written, 8);
     }
 
     #[test]
