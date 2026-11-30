@@ -16,7 +16,16 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "2.2.1";
+pub const VERSION: &str = "2.2.2";
+
+/// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
+/// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
+/// four lines, with its own compiler.
+pub fn version_text() -> String {
+    let endian = if cfg!(target_endian = "big") { "big-endian" } else { "little-endian" };
+    format!("{NAME} version {VERSION}\nbuilt {}\narchitecture {}, {}-bit, {endian}\ncompiler rustc {}\n",
+            env!("GPSCTL_BUILD_DATE"), std::env::consts::ARCH, usize::BITS, env!("GPSCTL_RUSTC"))
+}
 
 type Chain = Vec<String>;
 
@@ -928,7 +937,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
             let _ = r;
             match d.id {
                 Id::Help => { print!("{}", help_text()); informational = true; }
-                Id::Version => { println!("{NAME} version {VERSION}"); informational = true; }
+                Id::Version => { print!("{}", version_text()); informational = true; }
                 Id::Usage => { print!("{}", usage_text()); informational = true; }
                 _ => {}
             }
@@ -1078,4 +1087,24 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
 fn errno_text(e: &std::io::Error) -> String {
     let t = e.to_string();
     t.split(" (os error").next().unwrap_or(&t).to_string()
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn version_text_has_the_four_lines() {
+        let t = version_text();
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(lines.len(), 4, "{t}");
+        assert_eq!(lines[0], format!("gpsctl version {VERSION}"));
+        // "built yyyy-mm-dd hh:mm:ss UTC"
+        let b = lines[1].strip_prefix("built ").expect("built line");
+        let shape: String = b.chars().map(|c| if c.is_ascii_digit() { '9' } else { c }).collect();
+        assert_eq!(shape, "9999-99-99 99:99:99 UTC", "{b}");
+        assert!(lines[2].starts_with(&format!("architecture {}, {}-bit, ", std::env::consts::ARCH, usize::BITS)), "{}", lines[2]);
+        assert!(lines[3].starts_with("compiler rustc "), "{}", lines[3]);
+        assert!(!lines[3].ends_with("unknown"), "{}", lines[3]);
+    }
 }
