@@ -3,7 +3,7 @@
 (fake_any.py, answering polls with realistic bodies), and compares stdout, exit status and every frame the tool SET.
 usage: compare_cli.py <c gpsctl> <rust gpsctl> [name-filter]    (needs /etc/gpsctl.conf = the shipped config, for the
 configuration-driven commands; the Rust tool reads the same file)"""
-import os, struct, subprocess, sys, time, signal
+import os, re, struct, subprocess, sys, time, signal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 C, RUST = sys.argv[1], sys.argv[2]
@@ -43,6 +43,12 @@ KEYS = {
     "0601": bytes.fromhex("f0000001000101" "00"), "0609": b"\0", "0604": b"\0", "0d01": timtp(),
 }
 
+def mask_build(text):
+    """--version also prints when, for what and with which compiler the binary was built; those lines differ between
+    the C and the Rust build by nature, so only their presence is compared."""
+    return re.sub(r"^(built|architecture|compiler) .*$", r"\1 @BUILD", text, flags=re.M)
+
+
 def run(tool, args, env_extra, keys, stateful, timeout=60):
     log = f"/tmp/cmp_{os.getpid()}_{os.path.basename(tool)}.log"
     fake = subprocess.Popen([sys.executable, os.path.join(HERE, env_extra.get("FAKE_SCRIPT", "fake_any.py")), log] + [f"{k}={v.hex()}" for k, v in keys.items()],
@@ -55,7 +61,7 @@ def run(tool, args, env_extra, keys, stateful, timeout=60):
         dt = time.time() - t0
         time.sleep(0.15)
         sets = open(log).read().replace(path, "@PORT") if os.path.exists(log) else ""
-        return r.returncode, r.stdout.replace(path, "@PORT"), r.stderr.replace(path, "@PORT"), sets, dt
+        return r.returncode, mask_build(r.stdout.replace(path, "@PORT")), r.stderr.replace(path, "@PORT"), sets, dt
     finally:
         fake.kill(); fake.wait()
 
@@ -175,7 +181,7 @@ S("repeat option", P + ["-b", "9600", "-b", "9600"]); S("repeat json", P + ["-Q"
 S("double dash", P + ["--", "-Q", "version"]); S("non-option args", P + ["foo", "-Q", "version", "bar"])
 S("extra word", P + ["foo"]); S("echo with space", P + ["-e", "1"]); S("words after dash dash", P + ["foo", "--", "bar"])
 S("extra word with query", P + ["-Q", "version", "foo"], ); S("extra word vv", P + ["-vv", "-Q", "version", "foo"])
-S("extra word and conflict", P + ["foo", "-q", "-v"]); S("version with extra", P + ["-V", "foo"]); S("help with extra", P + ["--help", "foo"])
+S("extra word and conflict", P + ["foo", "-q", "-v"]); S("version with extra", P + ["-V", "foo"]); S("version short", ["-V"]); S("version long", ["--version"]); S("help with extra", P + ["--help", "foo"])
 m9ver = padded("EXT CORE 4.04 (7f89f7)", 30) + padded("00190000", 10) + padded("FWVER=SPG 4.04", 30) + padded("PROTVER=32.00", 30) + padded("GPS;GLO;GAL;BDS", 30)
 nover = padded("ROM CORE 3.01 (107888)", 30) + padded("00080000", 10) + padded("FWVER=SPG 3.01", 30)
 M9 = {**KEYS, "0a04": m9ver}
