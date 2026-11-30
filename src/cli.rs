@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::serial::{other_users, SttyPort, Traced, Transport, VALID_BAUDS};
 use crate::sync::{self, SyncMethod};
 use crate::ubx_io::Ubx;
-use crate::{cfg_prt, commands, queries};
+use crate::{cfg_prt, commands, queries, timing_check};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -67,7 +67,7 @@ fn wrap(outer: &str, mut cause: Chain) -> Chain {
 enum Arg { None, Optional, Required }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Id { Version, Usage, Help, Verbose, Quiet, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Galileo, Satellites, Timing, Save, Reset, Echo }
+enum Id { Version, Usage, Help, Verbose, Quiet, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Galileo, Satellites, Timing, CheckTiming, Save, Reset, Echo }
 
 struct Def {
     id: Id,
@@ -84,7 +84,7 @@ const fn def(id: Id, max: u32, long: &'static str, short: char, arg: Arg, arg_na
 }
 
 // (the order matters: parsing, constraint checking and the actions all run in this order)
-const DEFS: [Def; 23] = [
+const DEFS: [Def; 24] = [
     def(Id::Version, 1, "version", 'V', Arg::None, "", "display the version of this program"),
     def(Id::Usage, 1, "usage", 'U', Arg::None, "", "display a short description of this program's usage"),
     def(Id::Help, 1, "help", '?', Arg::None, "", "display this help message"),
@@ -105,6 +105,7 @@ const DEFS: [Def; 23] = [
     def(Id::Galileo, 1, "galileo", '\0', Arg::None, "", "configure the GPS for Galileo Satellites"),
     def(Id::Satellites, 1, "satellites", '\0', Arg::None, "", "configure the GPS Satellites only"),
     def(Id::Timing, 1, "configure_for_timing", '\0', Arg::None, "", "configure the GPS for maximum timing precision"),
+    def(Id::CheckTiming, 1, "check_timing", '\0', Arg::None, "", "check that the GPS matches the timing settings in gpsctl.conf and has a valid, accurate time; exits with an error if not"),
     def(Id::Save, 1, "save_config", '\0', Arg::None, "", "save the GPS configuration to battery-backed RAM, and to flash, EEPROM and SPI flash if the module has them"),
     def(Id::Reset, 1, "reset", '\0', Arg::None, "", "reset the GPS"),
     def(Id::Echo, 1, "echo", 'e', Arg::Optional, "seconds", "echo human-readable GPS data to stdout for the given time (0 or unspecified means forever)"),
@@ -739,6 +740,26 @@ fn action_timing(s: &mut Session) -> Result<(), Chain> {
     r.map_err(|e| wrap("problem configuring the GPS for timing", split_chain(&e)))
 }
 
+/// actionCheckTiming(): every result is printed; any failed check makes the run fail, so scripts can test it.
+fn action_check_timing(s: &mut Session) -> Result<(), Chain> {
+    sync_and_apply_nmea(s)?;
+    let mut warn = Vec::new();
+    let verbosity = s.cd.verbosity;
+    let r = timing_check::check_timing(s.u.as_mut().unwrap(), &s.cfg, &mut warn, verbosity);
+    print_warnings(s, &warn);
+    let checks = r.map_err(|c| wrap("problem checking the GPS for timing", c))?;
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    for c in &checks {
+        match c.status { timing_check::Status::Pass => passed += 1, timing_check::Status::Fail => failed += 1, timing_check::Status::Skip => skipped += 1 }
+        println!("{}  {}: {}", c.status.label(), c.name, c.detail);
+    }
+    println!("Timing check: {passed} passed, {failed} failed, {skipped} skipped");
+    if failed > 0 {
+        return Err(one(format!("timing check failed: {failed} of {} checks failed", checks.len())));
+    }
+    Ok(())
+}
+
 fn action_satellites(s: &mut Session) -> Result<(), Chain> {
     sync_and_apply_nmea(s)?;
     let mut warn = Vec::new();
@@ -1029,6 +1050,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                     Id::Query => action_query(s),
                     Id::Galileo | Id::Satellites => action_satellites(s),
                     Id::Timing => action_timing(s),
+                    Id::CheckTiming => action_check_timing(s),
                     Id::Save => action_save(s),
                     Id::Reset => action_reset(s),
                     Id::Echo => action_echo(s),

@@ -22,6 +22,7 @@ pub mod cfg_nav5_cfg;
 pub mod commands;
 pub mod mon_ver;
 pub mod queries;
+pub mod timing_check;
 pub mod cli;
 
 /// Round to nearest, half away from zero (gpsctl's scaleRound()).  Plain truncation would turn
