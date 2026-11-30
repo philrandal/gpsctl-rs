@@ -12,7 +12,7 @@ pub const MIN_LEN: usize = 36;
 pub fn poll_frame() -> Vec<u8> { frame(CLASS, ID, &[]) }
 
 /// getConfigDynamicModel(): 0 (portable) and 2..10 only; 1 is not used.
-fn dynamic_model(cfg: &Config, key: &str, default: i64, warn: &mut Vec<String>) -> u8 {
+pub(crate) fn dynamic_model(cfg: &Config, key: &str, default: i64, warn: &mut Vec<String>) -> u8 {
     let m = cfg.int(key, default, 0, 10, warn);
     if m == 1 {
         warn.push(format!("{key} = {m} is not one of the dynamic models u-blox defines; using the default ({default})"));
@@ -22,7 +22,7 @@ fn dynamic_model(cfg: &Config, key: &str, default: i64, warn: &mut Vec<String>) 
 }
 
 /// getConfigUTCStandard(): 0, 3, 5, 6, 7, 8 or 9 only.
-fn utc_standard(cfg: &Config, key: &str, default: i64, warn: &mut Vec<String>) -> u8 {
+pub(crate) fn utc_standard(cfg: &Config, key: &str, default: i64, warn: &mut Vec<String>) -> u8 {
     let u = cfg.int(key, default, 0, 255, warn);
     match u {
         0 | 3 | 5 | 6 | 7 | 8 | 9 => u as u8,
