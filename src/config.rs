@@ -73,6 +73,23 @@ impl Config {
         }
     }
 
+    /// getConfigChoice(): a setting written as a number or as one of a few names ("Stationary" for dynamic model 2).  A
+    /// name is matched whole, ignoring case and spaces around it; `names` lists them, and the first `canonical` are the
+    /// ones the warning mentions (the rest are other spellings that are accepted, the ones -Q config prints).  Text that
+    /// is neither a name nor a number gives the default (with a warning); a number goes through `int()`.
+    pub fn choice(&self, key: &str, default: i64, min: i64, max: i64, names: &[(&str, i64)], canonical: usize, warn: &mut Vec<String>) -> i64 {
+        let Some(text) = self.get(key) else { return default };
+        let t = text.trim_matches(|c: char| c.is_ascii_whitespace());
+        if let Some(&(_, v)) = names.iter().find(|(n, _)| n.eq_ignore_ascii_case(t)) { return v; }
+        if strtol0(text).is_none() {
+            let list = names[..canonical].iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
+            let def_name = names[..canonical].iter().find(|(_, v)| *v == default).map(|(n, _)| n.to_string()).unwrap_or_else(|| default.to_string());
+            warn.push(format!("{key} = \"{text}\" is not a number or a recognised name (use {list}); using the default ({def_name})"));
+            return default;
+        }
+        self.int(key, default, min, max, warn)
+    }
+
     /// getConfigDouble(): the whole text must be a finite number inside min..=max, otherwise the default is used (with
     /// a warning).
     pub fn double(&self, key: &str, default: f64, min: f64, max: f64, warn: &mut Vec<String>) -> f64 {
