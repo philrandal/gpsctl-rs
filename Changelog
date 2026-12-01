@@ -1,3 +1,6 @@
+2026-12-01 - Phil Randal and DeepSeek - Unreleased
+    Report overflowing int in same way as C version
+
 2026-12-01 - Phil Randal and Claude - Release 2.2.3
     As in the C program: a satellite system whose "minimum channels" is above its "maximum channels" in gpsctl.conf is
         reported as a warning and both values fall back to that system's defaults, instead of being sent to the
