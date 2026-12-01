@@ -55,16 +55,21 @@ impl Config {
     }
 
     /// getConfigInt(): the whole text must be a number (strtol base 0: decimal, 0x hex, leading-0 octal) inside
-    /// min..=max, otherwise the default is used (with a warning).
+    /// min..=max, otherwise the default is used (with a warning).  A number outside the i64 range is reported with
+    /// the text from the configuration, as C's ERANGE check does.
     pub fn int(&self, key: &str, default: i64, min: i64, max: i64, warn: &mut Vec<String>) -> i64 {
         let Some(text) = self.get(key) else { return default };
         match strtol0(text) {
             None => { warn.push(format!("{key} = \"{text}\" is not a whole number; using the default ({default})")); default }
-            Some(v) if v < min || v > max => {
+            Some((_, true)) => {
+                warn.push(format!("{key} = \"{text}\" is outside the range of a long; using the default ({default})"));
+                default
+            }
+            Some((v, false)) if v < min || v > max => {
                 warn.push(format!("{key} = {v} is outside {min}..{max}; using the default ({default})"));
                 default
             }
-            Some(v) => v,
+            Some((v, false)) => v,
         }
     }
 
@@ -100,8 +105,9 @@ impl Config {
     }
 }
 
-/// strtol(text, &end, 0) that succeeds only if it consumed the whole (non-empty) text.  Saturates like strtol.
-pub fn strtol0(text: &str) -> Option<i64> {
+/// strtol(text, &end, 0) that succeeds only if it consumed the whole (non-empty) text.  The value saturates to the
+/// i64 range, as strtol does; `true` in the second element says that it did (strtol's ERANGE).
+pub fn strtol0(text: &str) -> Option<(i64, bool)> {
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) { i += 1; }
@@ -115,16 +121,30 @@ pub fn strtol0(text: &str) -> Option<i64> {
         radix = 8;
     }
     let start = i;
+    let limit = if neg { i64::MAX as i128 + 1 } else { i64::MAX as i128 };
     let mut v: i128 = 0;
+    let mut overflow = false;
     while i < b.len() {
         match (b[i] as char).to_digit(radix) {
-            Some(d) => { v = (v * radix as i128 + d as i128).min(i64::MAX as i128 + 1); i += 1; }
+            Some(d) => {
+                if !overflow {
+                    v = v * radix as i128 + d as i128;
+                    if v > limit { overflow = true; }
+                }
+                i += 1;
+            }
             None => break,
         }
     }
     if i == start || i != b.len() { return None; }
-    let v = if neg { -v } else { v };
-    Some(v.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+    let value = if overflow {
+        if neg { i64::MIN } else { i64::MAX }
+    } else if neg {
+        (-v) as i64
+    } else {
+        v as i64
+    };
+    Some((value, overflow))
 }
 
 /// strtod() that succeeds only if it consumed the whole text and the result is finite.  (Decimal forms only; C also
@@ -142,15 +162,31 @@ mod tests {
 
     #[test]
     fn strtol_like_c() {
-        assert_eq!(strtol0("56"), Some(56));
-        assert_eq!(strtol0("-32768"), Some(-32768));
-        assert_eq!(strtol0("0x1F"), Some(31));
-        assert_eq!(strtol0("010"), Some(8));
-        assert_eq!(strtol0("0"), Some(0));
+        assert_eq!(strtol0("56"), Some((56, false)));
+        assert_eq!(strtol0("-32768"), Some((-32768, false)));
+        assert_eq!(strtol0("0x1F"), Some((31, false)));
+        assert_eq!(strtol0("010"), Some((8, false)));
+        assert_eq!(strtol0("0"), Some((0, false)));
         assert_eq!(strtol0("12abc"), None);
         assert_eq!(strtol0(""), None);
         assert_eq!(strtol0("abc"), None);
-        assert_eq!(strtol0("4294967306"), Some(4294967306));
+        assert_eq!(strtol0("4294967306"), Some((4294967306, false)));
+        assert_eq!(strtol0("9223372036854775807"), Some((i64::MAX, false)));
+        assert_eq!(strtol0("9223372036854775808"), Some((i64::MAX, true)));
+        assert_eq!(strtol0("-9223372036854775808"), Some((i64::MIN, false)));
+        assert_eq!(strtol0("-9223372036854775809"), Some((i64::MIN, true)));
+    }
+
+    #[test]
+    fn overflowing_integer_reports_the_original_text() {
+        let c = Config::parse_ini("[t]\nbig = 999999999999999999999\nsmall = -999999999999999999999\n");
+        let mut w = vec![];
+        assert_eq!(c.int("t:big", 7, i32::MIN as i64, i32::MAX as i64, &mut w), 7);
+        assert_eq!(c.int("t:small", 7, i32::MIN as i64, i32::MAX as i64, &mut w), 7);
+        assert_eq!(w, vec![
+            "t:big = \"999999999999999999999\" is outside the range of a long; using the default (7)".to_string(),
+            "t:small = \"-999999999999999999999\" is outside the range of a long; using the default (7)".to_string(),
+        ]);
     }
 
     #[test]
