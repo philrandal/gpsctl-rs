@@ -3,6 +3,11 @@
         reported as a warning and both values fall back to that system's defaults, instead of being sent to the
         receiver.  All seven systems are checked, enabled or not.  New unit test; the C and Rust programs give the
         same warnings and send the same frames on a config with two such systems.
+    As in the C program, the method given to -a/--autobaud and -s/--sync must be "ascii", "nmea" or "ubx" in full (a
+        prefix such as "u" was accepted before).  The error for a bad method now has the same causes as C's: it first
+        says that "x" is not a recognized synchronization method, then the option parsing problem (before, only the
+        option parsing problem was shown, so the message differed from C's at every verbosity).  New unit test and ten
+        new compare_cli.py scenarios for the method argument.
 
 2026-11-30 - Phil Randal and Claude - Release 2.2.2
     -V, --version now also says when and for what the program was built, as in the C program: the build time (UTC;

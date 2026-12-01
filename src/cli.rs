@@ -348,6 +348,12 @@ fn parse_msg(def: usize, msg: String) -> Chain {
     wrap("command line options processing error during parsing phase: fatal error.", one(format!("option parsing problem: [{}] {msg}", option_name(&DEFS[def]))))
 }
 
+/// parseMsgHelper() with a cause (ERR_CAUSE): the cause is the first thing printed, as in C.
+fn parse_msg_caused(def: usize, msg: String, cause: String) -> Chain {
+    wrap("command line options processing error during parsing phase: fatal error.",
+         wrap(&format!("option parsing problem: [{}] {msg}", option_name(&DEFS[def])), one(cause)))
+}
+
 /// argToInt(): the whole argument must be a decimal int.  Err(1): not an integer; Err(2): out of range.
 fn arg_to_int(arg: &str) -> Result<i32, u8> {
     if arg.is_empty() { return Err(1); }
@@ -376,12 +382,11 @@ fn parse_baud(def: usize, arg: &str) -> Result<u32, Chain> {
     }
 }
 
-/// setSyncMethod(): the argument may be any prefix of ascii, nmea or ubx.
+/// setSyncMethod(): the argument must be one of ascii, nmea or ubx in full (no prefix, not empty).
 fn sync_method_from(arg: &str) -> Option<SyncMethod> {
-    if arg.is_empty() { return None; }
     [("ascii", SyncMethod::Ascii), ("nmea", SyncMethod::Nmea), ("ubx", SyncMethod::Ubx)]
         .into_iter()
-        .find(|(name, _)| name.starts_with(arg))
+        .find(|(name, _)| *name == arg)
         .map(|(_, m)| m)
 }
 
@@ -965,8 +970,9 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                     if let Some(a) = arg {
                         match sync_method_from(a) {
                             Some(m) => s.cd.sync_method = m,
-                            None => return Err(parse_msg(di, format!(
-                                "the specified baud rate inference method (\"{a}\") is unrecognizable; should be \"ascii\", \"nmea\", or \"ubx\""))),
+                            None => return Err(parse_msg_caused(di, format!(
+                                "the specified baud rate inference method (\"{a}\") is unrecognizable; should be \"ascii\", \"nmea\", or \"ubx\""),
+                                format!("\"{a}\" is not a recognized synchronization method"))),
                         }
                     }
                 }
@@ -1106,5 +1112,20 @@ mod version_tests {
         assert!(lines[2].starts_with(&format!("architecture {}, {}-bit, ", std::env::consts::ARCH, usize::BITS)), "{}", lines[2]);
         assert!(lines[3].starts_with("compiler rustc "), "{}", lines[3]);
         assert!(!lines[3].ends_with("unknown"), "{}", lines[3]);
+    }
+}
+
+#[cfg(test)]
+mod sync_method_tests {
+    use super::*;
+
+    #[test]
+    fn the_method_must_be_given_in_full() {
+        assert_eq!(sync_method_from("ascii"), Some(SyncMethod::Ascii));
+        assert_eq!(sync_method_from("nmea"), Some(SyncMethod::Nmea));
+        assert_eq!(sync_method_from("ubx"), Some(SyncMethod::Ubx));
+        for bad in ["", "a", "asc", "n", "u", "ub", "ubxx", "ubx ", "ASCII", "Ubx", "zz"] {
+            assert_eq!(sync_method_from(bad), None, "{bad:?}");
+        }
     }
 }

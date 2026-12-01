@@ -115,6 +115,8 @@ S("timing silent nav5", P + ["--configure_for_timing"], {**KEYS, "0624": b"-"}, 
 S("satellites silent", P + ["--satellites"], {**KEYS, "063e": b"-"}, stateful=True)
 S("nmea silent prt", P + ["-n", "no"], {**KEYS, "0600": b"-"})
 S("sync ubx", P + ["-s"]); S("sync u", P + ["-s", "u"]); S("sync bad", P + ["-s", "x"]); S("sync=ubx", P + ["--sync=ubx", "-vv"])
+for a in ("-s=nmea", "-s=u", "-s=asc", "-s=ubxx", "-s=ASCII", "-s=", "--sync=zz", "-aubxx", "--autobaud=n", "--autobaud=nme"):
+    S("method " + a, P + [a, "-Q", "version"])
 S("baud 9600 query", P + ["-b", "9600", "-Q", "version", "-vv"])
 S("newbaud noop", P + ["-B", "115200", "-vv"]); S("newbaud 230400", P + ["-B", "230400", "-vv"], stateful=True)
 S("autobaud ubx", P + ["-a", "-vv"]); S("autobaud nmea silent", P + ["-a", "nmea", "-M", "115200"])
