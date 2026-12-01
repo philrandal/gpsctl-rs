@@ -1,5 +1,12 @@
-2026-12-01 - Phil Randal and DeepSeek - Unreleased
+2026-12-01 - Phil Randal, DeepSeek and Claude - Release 2.3.0
     Report overflowing int in same way as C version
+    As in the C program: "sync method", "dynamic model", "fix mode" and "utc standard" in gpsctl.conf can be written as a name
+        as well as a number (the same names, matched whole and ignoring case and surrounding spaces; numbers work as before).
+        Text that is neither gives the same warning as C's, which lists the names, and the default is used.  New
+        Config::choice(); `fix_mode()` joins `dynamic_model()` and `utc_standard()` in cfg_nav5_cfg.rs.  The UTC standard names
+        are the four documented for the u-blox 8; 5, 8 and 9 stay accepted as numbers.  Four new unit tests.  The C and
+        Rust programs were run on one shared config with names, odd spellings, bad names and numbers, against the fake
+        receiver: identical stdout, stderr, exit status and frames.
 
 2026-12-01 - Phil Randal and Claude - Release 2.2.3
     As in the C program: a satellite system whose "minimum channels" is above its "maximum channels" in gpsctl.conf is

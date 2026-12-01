@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "2.2.3";
+pub const VERSION: &str = "2.3.0";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -880,7 +880,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut warn = Vec::new();
     let cfg = load_config().unwrap_or_default();
     let verbosity = cfg.int("gpsctl:verbosity", 1, i32::MIN as i64, i32::MAX as i64, &mut warn) as i32;
-    let sync_method = match cfg.int("gpsctl:sync method", 3, 1, 3, &mut warn) {
+    let sync_method = match cfg.choice("gpsctl:sync method", 3, 1, 3, &[("ascii", 1), ("nmea", 2), ("ubx", 3)], 3, &mut warn) {
         1 => SyncMethod::Ascii,
         2 => SyncMethod::Nmea,
         _ => SyncMethod::Ubx,

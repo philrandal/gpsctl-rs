@@ -2,7 +2,7 @@
 //! settings in gpsctl.conf (read exactly as `configure_for_timing` reads them), and the receiver's live state.
 //! A check that fails is a result, not an error.
 
-use crate::cfg_nav5_cfg::{dynamic_model, utc_standard};
+use crate::cfg_nav5_cfg::{dynamic_model, fix_mode, utc_standard};
 use crate::config::Config;
 use crate::nav_pvt::Fix;
 use crate::queries::{self, Chain, ReceiverConfig, TimePulse};
@@ -81,7 +81,7 @@ pub fn evaluate(rc: &ReceiverConfig, fix: Result<(Fix, Option<TimePulse>), Strin
     if rc.model != exp_model {
         nav.add(format!("dynamic model is {}, the configuration says {}", queries::dynamic_model_name(rc.model), queries::dynamic_model_name(exp_model)));
     }
-    let exp_mode = cfg.int("navigation engine:fix mode", 2, 1, 3, warn) as u8;
+    let exp_mode = fix_mode(cfg, "navigation engine:fix mode", 2, warn);
     if rc.mode != exp_mode {
         nav.add(format!("fix mode is {}, the configuration says {}", queries::fix_mode_name(rc.mode), queries::fix_mode_name(exp_mode)));
     }
