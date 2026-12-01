@@ -58,11 +58,15 @@ impl Settings {
         // default and a warning
         let mut sys = |name: &str, en_default: bool, min: u8, max: u8| -> Constellation {
             let (kmin, kmax) = (format!("{name}:minimum channels"), format!("{name}:maximum channels"));
-            Constellation {
-                enabled: cfg.bool(&format!("{name}:enabled"), en_default, warn),
-                min_ch: cfg.int(&kmin, min as i64, 0, 255, warn) as u8,
-                max_ch: cfg.int(&kmax, max as i64, 0, 255, warn) as u8,
+            let enabled = cfg.bool(&format!("{name}:enabled"), en_default, warn);
+            let (mut min_ch, mut max_ch) = (cfg.int(&kmin, min as i64, 0, 255, warn) as u8, cfg.int(&kmax, max as i64, 0, 255, warn) as u8);
+            // the receiver reserves at least the minimum and uses at most the maximum, so a minimum above the maximum is a
+            // mistake: warn and use the defaults for both (checked for every system, enabled or not), as getConfigChannelRange()
+            if min_ch > max_ch {
+                warn.push(format!("{kmin} = {min_ch} is above {kmax} = {max_ch}; using the defaults ({min} and {max})"));
+                (min_ch, max_ch) = (min, max);
             }
+            Constellation { enabled, min_ch, max_ch }
         };
         let mut s = Settings {
             gps: sys("gps", true, 8, 16),
@@ -229,6 +233,27 @@ mod tests {
             assert!(ini_bool(Some(v), true));
             assert!(!ini_bool(Some(v), false));
         }
+    }
+
+    #[test]
+    fn minimum_channels_above_maximum_gives_the_defaults_and_a_warning() {
+        // gps: 12 > 8; sbas: equal is fine; glonass: 15 is above the default maximum (14); galileo: only a maximum below the default minimum (4)
+        let cfg = Config::parse_ini("[gps]\nminimum channels = 12\nmaximum channels = 8\n[sbas]\nminimum channels = 3\nmaximum channels = 3\n[glonass]\nminimum channels = 15\n[galileo]\nmaximum channels = 2\n");
+        let mut warn = Vec::new();
+        let s = Settings::from_config(&cfg, &mut warn);
+        assert_eq!((s.gps.min_ch, s.gps.max_ch), (8, 16));
+        assert_eq!((s.sbas.min_ch, s.sbas.max_ch), (3, 3));
+        assert_eq!((s.glonass.min_ch, s.glonass.max_ch), (8, 14));
+        assert_eq!((s.galileo.min_ch, s.galileo.max_ch), (4, 8));
+        assert_eq!(warn, vec![
+            "gps:minimum channels = 12 is above gps:maximum channels = 8; using the defaults (8 and 16)".to_string(),
+            "galileo:minimum channels = 4 is above galileo:maximum channels = 2; using the defaults (4 and 8)".to_string(),
+            "glonass:minimum channels = 15 is above glonass:maximum channels = 14; using the defaults (8 and 14)".to_string(),
+        ]);
+        // a good file gives no warning
+        let mut warn = Vec::new();
+        Settings::from_config(&Config::parse_ini("[gps]\nminimum channels = 8\nmaximum channels = 16\n"), &mut warn);
+        assert!(warn.is_empty(), "{warn:?}");
     }
 
     #[test]
