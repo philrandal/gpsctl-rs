@@ -1,10 +1,10 @@
-//! The four gpsctl queries (`-Q fix|version|satellites|config`): getting the data from the receiver and printing it,
+//! The five gpsctl queries (`-Q fix|version|satellites|config|hardware`): getting the data from the receiver and printing it,
 //! in English or JSON, exactly as gpsctl's doFixQuery / doVersionQuery / doSatelliteQuery / doConfigQuery do.
 //! `get_config` is ubxGetConfig(): ten different polls rolled into one structure.
 
 use crate::serial::Transport;
 use crate::ubx_io::{Ubx, UbxError};
-use crate::{cfg_msg, cfg_prt, mon_ver, nav_pvt, nav_sat};
+use crate::{cfg_msg, cfg_prt, mon_hw, mon_ver, nav_pvt, nav_sat};
 
 // poll time limits, as in ublox.c
 const NAV_PVT_MAX_MS: u64 = 2000;
@@ -12,6 +12,7 @@ const NAV_SAT_MAX_MS: u64 = 2000;
 const MON_VER_MAX_MS: u64 = 2000;
 const CFG_NAV5_MAX_MS: u64 = 2000;
 const TIM_TP_MAX_MS: u64 = 1000;
+const MON_HW_MAX_MS: u64 = 1000;
 const TIM_TP_BODY_SIZE: usize = 16;
 const CFG_MAX_MS: u64 = 1000; // CFG-ANT, -GNSS, -PRT, -NMEA, -TP5, -RATE, -PMS and -MSG all use 1000
 
@@ -72,6 +73,12 @@ pub fn get_fix<T: Transport>(u: &mut Ubx<T>, verbosity: i32) -> Result<(nav_pvt:
         }
     };
     Ok((fix, tp))
+}
+
+/// ubxGetHardware(): MON-HW, the antenna supervisor, the interference monitor and the RF levels.
+pub fn get_hardware<T: Transport>(u: &mut Ubx<T>) -> Result<mon_hw::Hardware, Chain> {
+    let body = u.poll(mon_hw::CLASS, mon_hw::ID, &[], MON_HW_MAX_MS).map_err(|e| poll_chain(vec![], e))?;
+    mon_hw::decode(&body).map_err(|e| size_error("MON-HW", e.0))
 }
 
 pub fn get_version<T: Transport>(u: &mut Ubx<T>) -> Result<mon_ver::Version, Chain> {
@@ -479,6 +486,31 @@ pub fn fix_text(f: &nav_pvt::Fix, tp: Option<&TimePulse>, json: bool) -> String 
             t.qerr_ps as f64 / 1000.0, if t.utc_base { "UTC" } else { "GNSS" }, if t.utc_available { "available" } else { "not available" }
         );
     }
+    s
+}
+
+/// doHardwareQuery(): the text of `-Q hardware`.
+pub fn hardware_text(h: &mon_hw::Hardware, json: bool) -> String {
+    if json {
+        let root = obj(vec![
+            ("antenna", obj(vec![
+                ("status", J::Str(mon_hw::antenna_status_name(h.antenna_status).to_string())),
+                ("power", J::Str(mon_hw::antenna_power_name(h.antenna_power).to_string())),
+            ])),
+            ("jamming", obj(vec![
+                ("state", J::Str(mon_hw::jamming_state_name(h.jamming_state).to_string())),
+                ("indicator", num(h.jamming_indicator)),
+            ])),
+            ("noise_per_ms", num(h.noise_per_ms)),
+            ("agc", obj(vec![("count", num(h.agc_count)), ("max", num(mon_hw::AGC_MAX))])),
+        ]);
+        return format!("{}\n", root.print());
+    }
+    let mut s = String::new();
+    s += &format!("    Antenna: {}, power {}\n", mon_hw::antenna_status_name(h.antenna_status), mon_hw::antenna_power_name(h.antenna_power));
+    s += &format!("    Jamming: {} (continuous-wave indicator {} of 255)\n", mon_hw::jamming_state_name(h.jamming_state), h.jamming_indicator);
+    s += &format!("      Noise: {}\n", h.noise_per_ms);
+    s += &format!("        AGC: {:.1}% ({} of {})\n", mon_hw::agc_percent(h.agc_count), h.agc_count, mon_hw::AGC_MAX);
     s
 }
 
