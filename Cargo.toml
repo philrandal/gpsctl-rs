@@ -10,3 +10,5 @@ license = "MIT"
 [profile.release]
 opt-level = 2
 strip = true
+lto = true
+codegen-units = 1
