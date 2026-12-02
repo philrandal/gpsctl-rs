@@ -309,7 +309,7 @@ An example which configures for Galileo satellites:
     [gpsctl]
     port = /dev/ttyAMA0
     # sync method: ASCII = 1, NMEA = 2, UBX = 3
-    sync method = 3
+    sync method = ubx
     verbosity = 0
     # the range of baud rates that -a (autobaud) tries; -M and -X on the command line override these
     autobaud minimum = 9600
@@ -371,9 +371,9 @@ An example which configures for Galileo satellites:
 
     [Navigation Engine]
     # Dynamic model: Portable = 0, Stationary = 2, Pedestrian = 3, Automotive = 4, Sea = 5, Air1G = 6, Air2G = 7, Air4G = 8, Watch = 9, Bike = 10
-    Dynamic model =                2
+    Dynamic model =                Stationary
     # Fix mode: 2D only = 1, 3D only = 2, auto 2D/3D = 3
-    Fix mode =                     2
+    Fix mode =                     3D only
     Fixed altitude (2D) =          0.00 ; meters
     Fixed altitude variance (2D) = 0.0000 ; meters^2
     Minimum elevation =            20 ; degrees
@@ -387,7 +387,7 @@ An example which configures for Galileo satellites:
     C/No threshold =               20 ; dBHz
     Static hold max distance =     0 ; meters
     # UTC Standard: Auto = 0, USNO = 3, EU = 5, GLONASS = 6, BeiDou = 7, NPLI = 8, NICT = 9
-    UTC standard =                 3
+    UTC standard =                 USNO
 
     [Time Pulse]
     # the nanoseconds / microseconds after the numbers are just reminders, they don't mean anything to the config parser
