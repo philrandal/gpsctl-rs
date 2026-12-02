@@ -21,6 +21,7 @@ pub mod cfg_tp5;
 pub mod cfg_nav5_cfg;
 pub mod commands;
 pub mod mon_ver;
+pub mod mon_hw;
 pub mod queries;
 pub mod timing_check;
 pub mod cli;

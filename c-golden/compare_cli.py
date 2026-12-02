@@ -37,10 +37,12 @@ tp5 = bytes.fromhex("0001000038001400" "40420f00" "40420f00" "00000000" "20a1070
 def timtp(qerr=-1681, flags=3): return u32(123456000) + u32(0) + i32(qerr) + u16(2400) + bytes([flags, 0x01])   # TIM-TP: towMS, towSubMS, qErr (ps), week, flags, refInfo
 prt = bytes.fromhex("0100" "0000" "d0080000" "00c20100" "0700" "0300" "0000" "0000")
 nmea = bytes.fromhex("00410000" "00000000" "00000100" "00000000" "00000000")
+def monhw(noise=85, agc=4285, ast=2, apwr=1, jam=1, jind=0, flags_extra=0):   # MON-HW (60 bytes): noisePerMS, agcCnt, aStatus, aPower, flags (jammingState in bits 2-3), jamInd
+    return bytes(16) + u16(noise) + u16(agc) + bytes([ast, apwr, (jam << 2) | flags_extra, 0]) + bytes(4) + bytes(17) + bytes([jind, 0, 0]) + bytes(12)
 KEYS = {
     "0a04": monver, "0107": pvt(), "0135": sats, "0613": bytes.fromhex("1f000000"), "063e": gnss, "0624": nav5, "0631": tp5,
     "0608": bytes.fromhex("e80301000100"), "0686": bytes.fromhex("00010a0005000000"), "0600": prt, "0617": nmea,
-    "0601": bytes.fromhex("f0000001000101" "00"), "0609": b"\0", "0604": b"\0", "0d01": timtp(),
+    "0601": bytes.fromhex("f0000001000101" "00"), "0609": b"\0", "0604": b"\0", "0d01": timtp(), "0a09": monhw(),
 }
 
 def mask_build(text):
@@ -68,7 +70,7 @@ def run(tool, args, env_extra, keys, stateful, timeout=60):
 P = ["-p", "@PORT", "--shared_port"] + (os.environ.get("EXTRA_ARGS", "").split() or [])
 scen = []
 def S(name, args, keys=None, stateful=False, env=None): scen.append((name, args, keys or KEYS, stateful, env or {}))
-for q in ["fix", "version", "satellites", "config"]:
+for q in ["fix", "version", "satellites", "config", "hardware"]:
     S(f"query {q}", P + ["-Q", q]); S(f"query {q} json", P + ["-Q", q, "-j"]); S(f"query {q} -vv", P + ["-Q", q, "-vv"])
 S("fix not valid", P + ["-Q", "fix"], {**KEYS, "0107": pvt(valid=0, fix=0, flags=0, nano=0, lat=0, lon=0)})
 S("fix 2d south west", P + ["-Q", "fix"], {**KEYS, "0107": pvt(fix=2, lat=-335000000, lon=-700000000, hmsl=-5000)})
@@ -171,6 +173,31 @@ S("check timing no nav-pvt", P + ["--check_timing"], {**NK, "0107": b"-"})
 S("check timing no cfg-nav5", P + ["--check_timing"], {**NK, "0624": b"-"})
 S("check timing then save", P + ["--check_timing", "--save_config"], NK)
 S("check timing twice", P + ["--check_timing", "--check_timing"], NK)
+S("check timing antenna short", P + ["--check_timing"], {**NK, "0a09": monhw(ast=3)})
+S("check timing antenna open, power off", P + ["--check_timing"], {**NK, "0a09": monhw(ast=4, apwr=0)})
+S("check timing jamming warning", P + ["--check_timing"], {**NK, "0a09": monhw(jam=2, jind=90)})
+S("check timing jamming critical and no fix", P + ["--check_timing"], {**NK, "0a09": monhw(jam=3), "0107": pvt(valid=0, fix=0, flags=0, nano=0, lat=0, lon=0)})
+S("check timing no supervisor, monitor off", P + ["--check_timing"], {**NK, "0a09": monhw(ast=1, apwr=2, jam=0, agc=0)})
+S("check timing undefined hardware codes", P + ["--check_timing"], {**NK, "0a09": monhw(ast=9, apwr=9, jam=0)})
+S("check timing no mon-hw", P + ["--check_timing"], {**NK, "0a09": b"-"})
+S("check timing no mon-hw -vv", P + ["--check_timing", "-vv"], {**NK, "0a09": b"-"})
+S("check timing short mon-hw -vv", P + ["--check_timing", "-vv"], {**NK, "0a09": monhw()[:40]})
+S("check timing no mon-hw and no nav-pvt", P + ["--check_timing"], {**NK, "0a09": b"-", "0107": b"-"})
+S("hardware antenna short", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw(ast=3, apwr=0)})
+S("hardware antenna open json", P + ["-Q", "hardware", "-j"], {**KEYS, "0a09": monhw(ast=4, apwr=0)})
+S("hardware antenna initializing", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw(ast=0, apwr=2)})
+S("hardware no supervisor, monitor off", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw(ast=1, apwr=2, jam=0, agc=0)})
+S("hardware jamming warning", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw(jam=2, jind=120, noise=4000, agc=8191)})
+S("hardware jamming critical json", P + ["-Q", "hardware", "-j"], {**KEYS, "0a09": monhw(jam=3, jind=255, noise=65535, agc=8191)})
+S("hardware other flag bits", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw(jam=1, flags_extra=0x13)})
+S("hardware undefined codes", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw(ast=9, apwr=9, jam=0, agc=1)})
+S("hardware undefined codes json", P + ["-Q", "hardware", "-j"], {**KEYS, "0a09": monhw(ast=200, apwr=200)})
+S("hardware agc rounding", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw(agc=4095)})
+S("hardware longer body", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw() + bytes(8)})
+S("hardware short body", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw()[:59]})
+S("hardware silent", P + ["-Q", "hardware"], {**KEYS, "0a09": b"-"})
+S("hardware silent -vv", P + ["-Q", "hardware", "-vv"], {**KEYS, "0a09": b"-"})
+S("hardware silent -v json", P + ["-Q", "hardware", "-v", "-j"], {**KEYS, "0a09": b"-"})
 S("silent fix", P + ["-Q", "fix"], {**KEYS, "0107": b"-"}); S("silent version", P + ["-Q", "version"], {**KEYS, "0a04": b"-"}); S("silent sats", P + ["-Q", "satellites"], {**KEYS, "0135": b"-"})
 S("silent cfg", P + ["-Q", "config", "-vv"], {**KEYS, "0613": b"-"})
 S("bad baud", P + ["-b", "1234"]); S("bad baud text", P + ["-b", "abc"]); S("big baud", P + ["-b", "99999999999"])

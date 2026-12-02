@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "2.3.1";
+pub const VERSION: &str = "2.4.0";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -127,6 +127,7 @@ const ADDED_INFO: &str = "Additional information:\n\
 \x20   version     returns hardware and software version of the GPS\n\
 \x20   config      returns GPS configuration information\n\
 \x20   satellites  returns currently visible satellite information from the GPS\n\
+\x20   hardware    returns antenna, interference (jamming), noise and gain information from the GPS\n\
 \n\
 \x20 Yes or no values:\n\
 \x20   yes         indicated by an initial character of 'y', 'Y', 't', 'T', or '1', or by 'on'\n\
@@ -324,7 +325,7 @@ fn parse_args(args: &[String]) -> Result<(Vec<Record>, Option<String>), Chain> {
 // the program's state (clientData_slOptions) and the option parsers
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Query { Fix, Version, Config, Satellites }
+enum Query { Fix, Version, Config, Satellites, Hardware }
 
 struct ClientData {
     verbosity: i32,
@@ -702,6 +703,7 @@ fn action_query(s: &mut Session) -> Result<(), Chain> {
         Query::Version => queries::get_version(u).map(|v| { v.warn_if_not_m8(); queries::version_text(&v, json) }).map_err(|c| wrap("Problem obtaining version information from GPS", c)),
         Query::Satellites => queries::get_satellites(u).map(|v| queries::satellites_text(&v, json)).map_err(|c| wrap("Problem obtaining satellites information from GPS", c)),
         Query::Config => queries::get_config(u).map(|c| queries::config_text(&c, json)).map_err(|c| wrap("Problem obtaining configuration information from GPS", c)),
+        Query::Hardware => queries::get_hardware(u).map(|h| queries::hardware_text(&h, json)).map_err(|c| wrap("Problem obtaining hardware information from GPS", c)),
     }
     .map_err(|c| wrap("problem executing GPS query", c))?;
     print!("{text}");
@@ -993,6 +995,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                         "version" => Query::Version,
                         "satellites" => Query::Satellites,
                         "config" => Query::Config,
+                        "hardware" => Query::Hardware,
                         _ => return Err(parse_msg(di, format!("the specified query type (\"{a}\") is not a valid query type"))),
                     };
                 }

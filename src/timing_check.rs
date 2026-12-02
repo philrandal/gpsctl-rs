@@ -4,6 +4,7 @@
 
 use crate::cfg_nav5_cfg::{dynamic_model, fix_mode, utc_standard};
 use crate::config::Config;
+use crate::mon_hw::{self, Hardware};
 use crate::nav_pvt::Fix;
 use crate::queries::{self, Chain, ReceiverConfig, TimePulse};
 use crate::scale_round;
@@ -69,9 +70,10 @@ fn check(name: &'static str, status: Status, detail: impl Into<String>) -> Check
     Check { name, status, detail: detail.into() }
 }
 
-/// The checks of the receiver's settings and live state.  `fix` is what ubxGetFix() gave: the fix and the time pulse
-/// information, or the message of the error.
-pub fn evaluate(rc: &ReceiverConfig, fix: Result<(Fix, Option<TimePulse>), String>, cfg: &Config, warn: &mut Vec<String>) -> Vec<Check> {
+/// The checks of the receiver's settings, hardware and live state.  `hw` is what ubxGetHardware() gave (`None` if the
+/// receiver did not answer); `fix` is what ubxGetFix() gave: the fix and the time pulse information, or the message of
+/// the error.
+pub fn evaluate(rc: &ReceiverConfig, hw: Option<Hardware>, fix: Result<(Fix, Option<TimePulse>), String>, cfg: &Config, warn: &mut Vec<String>) -> Vec<Check> {
     let mut checks = Vec::new();
 
     // the navigation engine, against the settings config_nav_engine would apply (the fixed altitude and its variance are
@@ -141,6 +143,20 @@ pub fn evaluate(rc: &ReceiverConfig, fix: Result<(Fix, Option<TimePulse>), Strin
     };
     checks.push(nm.into_check("NMEA output", nm_ok));
 
+    // the receiver's hardware: the antenna supervisor and the interference monitor.  A short or open antenna, or jamming
+    // that the receiver reports as a warning or worse, is a failure; a receiver without an antenna supervisor reports
+    // "unknown", and one with the interference monitor off reports "unknown or monitoring off", neither a failure.
+    // Older firmware may not answer, and then the check is skipped...
+    checks.push(match hw {
+        None => check("Hardware", Status::Skip, "the GPS did not answer UBX-MON-HW"),
+        Some(h) => {
+            let bad = h.antenna_status == 3 || h.antenna_status == 4 || h.jamming_state == 2 || h.jamming_state == 3;
+            check("Hardware", if bad { Status::Fail } else { Status::Pass }, format!("antenna {} (power {}), jamming {}, noise {}, AGC {:.1}%",
+                mon_hw::antenna_status_name(h.antenna_status), mon_hw::antenna_power_name(h.antenna_power),
+                mon_hw::jamming_state_name(h.jamming_state), h.noise_per_ms, mon_hw::agc_percent(h.agc_count)))
+        }
+    });
+
     // now the live state...
     let (fix, pulse) = match fix {
         Ok(v) => v,
@@ -188,8 +204,19 @@ pub fn check_timing<T: Transport>(u: &mut Ubx<T>, cfg: &Config, warn: &mut Vec<S
         c.insert(0, "problem getting the GPS configuration to check".to_string());
         c
     })?;
+    // the hardware is an extra: older firmware may not answer, and then the check is skipped, not failed (at -vv the
+    // reason is printed)...
+    let hw = match queries::get_hardware(u) {
+        Ok(h) => Some(h),
+        Err(c) => {
+            if verbosity >= 2 {
+                println!("No hardware information (MON-HW) from the GPS: {}", c.into_iter().next().unwrap_or_default());
+            }
+            None
+        }
+    };
     let fix = queries::get_fix(u, verbosity).map_err(|c| c.into_iter().next().unwrap_or_default());
-    Ok(evaluate(&rc, fix, cfg, warn))
+    Ok(evaluate(&rc, hw, fix, cfg, warn))
 }
 
 #[cfg(test)]
@@ -221,6 +248,10 @@ mod tests {
         nav_pvt::decode(&b).unwrap()
     }
 
+    fn good_hw() -> Option<Hardware> {
+        Some(Hardware { antenna_status: 2, antenna_power: 1, jamming_state: 1, jamming_indicator: 0, noise_per_ms: 85, agc_count: 4285 })
+    }
+
     fn good_pulse() -> Option<TimePulse> { Some(TimePulse { qerr_ps: -1681, utc_base: true, utc_available: true }) }
 
     fn find<'a>(checks: &'a [Check], name: &str) -> &'a Check { checks.iter().find(|c| c.name == name).unwrap() }
@@ -228,19 +259,48 @@ mod tests {
     #[test]
     fn a_matching_receiver_passes_everything() {
         let mut warn = vec![];
-        let checks = evaluate(&matching_receiver(), Ok((pvt(7, 30), good_pulse())), &Config::new(), &mut warn);
-        assert_eq!(checks.len(), 7);
+        let checks = evaluate(&matching_receiver(), good_hw(), Ok((pvt(7, 30), good_pulse())), &Config::new(), &mut warn);
+        assert_eq!(checks.len(), 8);
         assert!(checks.iter().all(|c| c.status == Status::Pass), "{checks:?}");
         assert_eq!(find(&checks, "NMEA output").detail, "matches the configuration (RMC, ZDA on, the rest off)");
         assert_eq!(find(&checks, "Time pulse").detail, "UTC time base, UTC parameters available, next edge quantization error -1.681 ns");
+        assert_eq!(find(&checks, "Hardware").detail, "antenna OK (power on), jamming OK, noise 85, AGC 52.3%");
         assert!(warn.is_empty());
+    }
+
+    fn hw_check(h: Option<Hardware>) -> Check {
+        let checks = evaluate(&matching_receiver(), h, Ok((pvt(7, 30), good_pulse())), &Config::new(), &mut vec![]);
+        find(&checks, "Hardware").clone()
+    }
+
+    #[test]
+    fn the_hardware_check_fails_on_a_bad_antenna_or_jamming() {
+        let good = good_hw().unwrap();
+        // a short or open antenna, and jamming at warning or critical, fail
+        for (status, state, fails) in [(2, 1, false), (0, 1, false), (1, 0, false), (3, 1, true), (4, 1, true), (2, 2, true), (2, 3, true), (3, 3, true), (1, 0, false)] {
+            let c = hw_check(Some(Hardware { antenna_status: status, jamming_state: state, ..good }));
+            assert_eq!(c.status, if fails { Status::Fail } else { Status::Pass }, "antenna {status}, jamming {state}: {c:?}");
+        }
+        assert_eq!(hw_check(Some(Hardware { antenna_status: 4, antenna_power: 0, ..good })).detail, "antenna open circuit (power off), jamming OK, noise 85, AGC 52.3%");
+        assert_eq!(hw_check(Some(Hardware { jamming_state: 3, noise_per_ms: 0, agc_count: 8191, ..good })).detail, "antenna OK (power on), jamming critical, noise 0, AGC 100.0%");
+        // no supervisor and no interference monitor is not a failure
+        assert_eq!(hw_check(Some(Hardware { antenna_status: 1, antenna_power: 2, jamming_state: 0, agc_count: 0, ..good })).detail,
+                   "antenna unknown (power unknown), jamming unknown or monitoring off, noise 85, AGC 0.0%");
+        // codes the receiver does not define are named as such, and are not failures
+        assert_eq!(hw_check(Some(Hardware { antenna_status: 9, antenna_power: 9, jamming_state: 9, ..good })).status, Status::Pass);
+    }
+
+    #[test]
+    fn a_receiver_that_does_not_answer_mon_hw_is_skipped() {
+        let c = hw_check(None);
+        assert_eq!((c.status, c.detail.as_str()), (Status::Skip, "the GPS did not answer UBX-MON-HW"));
     }
 
     #[test]
     fn differences_are_described_and_the_rest_counted() {
         let mut rc = matching_receiver();
         rc.model = 4; rc.mode = 3; rc.min_elev_deg = 10; rc.p_acc_m = 50; rc.t_acc_m = 60;
-        let checks = evaluate(&rc, Ok((pvt(7, 30), good_pulse())), &Config::new(), &mut vec![]);
+        let checks = evaluate(&rc, good_hw(), Ok((pvt(7, 30), good_pulse())), &Config::new(), &mut vec![]);
         let nav = find(&checks, "Navigation engine");
         assert_eq!(nav.status, Status::Fail);
         assert_eq!(nav.detail, "dynamic model is Automotive, the configuration says Stationary; fix mode is Auto 2D/3D, \
@@ -253,7 +313,7 @@ the configuration says 3D only; minimum elevation is 10 degrees, the configurati
         cfg.set("navigation engine:dynamic model", "4");
         cfg.set("nmea:gga", "yes");
         cfg.set("time pulse:antenna cable delay", "70");
-        let checks = evaluate(&matching_receiver(), Ok((pvt(7, 30), good_pulse())), &cfg, &mut vec![]);
+        let checks = evaluate(&matching_receiver(), good_hw(), Ok((pvt(7, 30), good_pulse())), &cfg, &mut vec![]);
         assert_eq!(find(&checks, "Navigation engine").detail, "dynamic model is Stationary, the configuration says Automotive");
         assert_eq!(find(&checks, "NMEA output").detail, "GGA is off, the configuration says on");
         assert_eq!(find(&checks, "Time pulse settings").detail, "antenna cable delay is 56 ns, the configuration says 70 ns");
@@ -263,7 +323,7 @@ the configuration says 3D only; minimum elevation is 10 degrees, the configurati
     fn time_pulse_flags_and_grid_are_checked() {
         let mut rc = matching_receiver();
         rc.is_freq = true; rc.align_to_tow = false; rc.grid_utc_tnss = 1;
-        let checks = evaluate(&rc, Ok((pvt(7, 30), good_pulse())), &Config::new(), &mut vec![]);
+        let checks = evaluate(&rc, good_hw(), Ok((pvt(7, 30), good_pulse())), &Config::new(), &mut vec![]);
         assert_eq!(find(&checks, "Time pulse settings").detail,
             "use frequency vs. period is yes, expected no; align to top of second is no, expected yes; time grid is GPS, expected UTC");
     }
@@ -272,27 +332,28 @@ the configuration says 3D only; minimum elevation is 10 degrees, the configurati
     fn live_state_failures_and_skips() {
         let rc = matching_receiver();
         // no valid time: accuracy is skipped, not judged
-        let checks = evaluate(&rc, Ok((pvt(1, 30), None)), &Config::new(), &mut vec![]);
+        let checks = evaluate(&rc, good_hw(), Ok((pvt(1, 30), None)), &Config::new(), &mut vec![]);
         assert_eq!(find(&checks, "Time").detail, "time not valid");
         assert_eq!(find(&checks, "Time accuracy").status, Status::Skip);
         assert_eq!(find(&checks, "Time pulse").status, Status::Skip);
         // accuracy: at the limit passes, above it fails
-        let checks = evaluate(&rc, Ok((pvt(7, 1000), good_pulse())), &Config::new(), &mut vec![]);
+        let checks = evaluate(&rc, good_hw(), Ok((pvt(7, 1000), good_pulse())), &Config::new(), &mut vec![]);
         assert_eq!(find(&checks, "Time accuracy").status, Status::Pass);
-        let checks = evaluate(&rc, Ok((pvt(7, 1001), good_pulse())), &Config::new(), &mut vec![]);
+        let checks = evaluate(&rc, good_hw(), Ok((pvt(7, 1001), good_pulse())), &Config::new(), &mut vec![]);
         assert_eq!(find(&checks, "Time accuracy").detail, "1001 ns, above the 1000 ns limit");
         // a GNSS time base fails
         let gnss = Some(TimePulse { qerr_ps: 2500, utc_base: false, utc_available: true });
-        let checks = evaluate(&rc, Ok((pvt(7, 30), gnss)), &Config::new(), &mut vec![]);
+        let checks = evaluate(&rc, good_hw(), Ok((pvt(7, 30), gnss)), &Config::new(), &mut vec![]);
         assert_eq!(find(&checks, "Time pulse").detail, "GNSS time base, UTC parameters available");
     }
 
     #[test]
     fn a_failed_fix_poll_is_a_failed_check_and_skips_the_rest() {
-        let checks = evaluate(&matching_receiver(), Err("Problem receiving poll response".to_string()), &Config::new(), &mut vec![]);
-        assert_eq!(checks.len(), 7);
+        let checks = evaluate(&matching_receiver(), good_hw(), Err("Problem receiving poll response".to_string()), &Config::new(), &mut vec![]);
+        assert_eq!(checks.len(), 8);
         assert_eq!(find(&checks, "Fix").detail, "no fix information from the GPS: Problem receiving poll response");
         assert_eq!(checks.iter().filter(|c| c.status == Status::Skip).count(), 3);
+        assert_eq!(find(&checks, "Hardware").status, Status::Pass);
         assert_eq!(checks.iter().filter(|c| c.status == Status::Fail).count(), 1);
     }
 }

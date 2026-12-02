@@ -1,3 +1,10 @@
+2026-12-02 - Phil Randal and Claude - Release 2.4.0
+    As in the C program: new query -Q hardware (UBX-MON-HW: antenna status and power, jamming state and indicator, noise
+        level, automatic gain control; English or JSON), and a new eighth check "Hardware" in --check_timing (FAIL on a
+        short or open antenna or jamming at warning or critical; SKIP if the receiver does not answer).  New mon_hw.rs,
+        queries::get_hardware() and hardware_text(); timing_check::evaluate() takes the hardware as well.  Seven new unit
+        tests; 28 new comparison scenarios against the C program.  Run against a fake receiver only so far.
+
 2026-12-02 - Phil Randal and Claude - Release 2.3.1
     The example gpsctl.conf and the README sample now use names for "sync method" (ubx), "Dynamic model" (Stationary),
         "Fix mode" (3D only) and "UTC standard" (USNO), the same settings as the numbers 3, 2, 2 and 3 they replace.
