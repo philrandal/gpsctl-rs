@@ -39,8 +39,11 @@ prt = bytes.fromhex("0100" "0000" "d0080000" "00c20100" "0700" "0300" "0000" "00
 nmea = bytes.fromhex("00410000" "00000000" "00000100" "00000000" "00000000")
 def monhw(noise=85, agc=4285, ast=2, apwr=1, jam=1, jind=0, flags_extra=0):   # MON-HW (60 bytes): noisePerMS, agcCnt, aStatus, aPower, flags (jammingState in bits 2-3), jamInd
     return bytes(16) + u16(noise) + u16(agc) + bytes([ast, apwr, (jam << 2) | flags_extra, 0]) + bytes(4) + bytes(17) + bytes([jind, 0, 0]) + bytes(12)
+def navx5(min_cno=25):   # CFG-NAVX5 (40 bytes): version 2, minSVs 3, maxSVs 32, minCNO at offset 12, ackAiding at 17
+    b = bytearray(40); b[0] = 2; b[10] = 3; b[11] = 32; b[12] = min_cno; b[17] = 1
+    return bytes(b)
 KEYS = {
-    "0a04": monver, "0107": pvt(), "0135": sats, "0613": bytes.fromhex("1f000000"), "063e": gnss, "0624": nav5, "0631": tp5,
+    "0a04": monver, "0107": pvt(), "0135": sats, "0613": bytes.fromhex("1f000000"), "063e": gnss, "0624": nav5, "0623": navx5(), "0631": tp5,
     "0608": bytes.fromhex("e80301000100"), "0686": bytes.fromhex("00010a0005000000"), "0600": prt, "0617": nmea,
     "0601": bytes.fromhex("f0000001000101" "00"), "0609": b"\0", "0604": b"\0", "0d01": timtp(), "0a09": monhw(),
 }
@@ -198,6 +201,21 @@ S("hardware short body", P + ["-Q", "hardware"], {**KEYS, "0a09": monhw()[:59]})
 S("hardware silent", P + ["-Q", "hardware"], {**KEYS, "0a09": b"-"})
 S("hardware silent -vv", P + ["-Q", "hardware", "-vv"], {**KEYS, "0a09": b"-"})
 S("hardware silent -v json", P + ["-Q", "hardware", "-v", "-j"], {**KEYS, "0a09": b"-"})
+S("config min cno 6 json", P + ["-Q", "config", "-j"], {**KEYS, "0623": navx5(6)})
+S("config no navx5", P + ["-Q", "config"], {**KEYS, "0623": b"-"})
+S("config no navx5 json", P + ["-Q", "config", "-j"], {**KEYS, "0623": b"-"})
+S("config no navx5 -vv", P + ["-Q", "config", "-vv"], {**KEYS, "0623": b"-"})
+S("config short navx5", P + ["-Q", "config"], {**KEYS, "0623": navx5()[:39]})
+S("check timing min cno differs", P + ["--check_timing"], {**NK, "0623": navx5(6)})
+S("check timing min cno zero", P + ["--check_timing"], {**NK, "0623": navx5(0)})
+S("check timing no cfg-navx5", P + ["--check_timing"], {**NK, "0623": b"-"})
+S("check timing no cfg-navx5 -vv", P + ["--check_timing", "-vv"], {**NK, "0623": b"-"})
+S("check timing short cfg-navx5", P + ["--check_timing"], {**NK, "0623": navx5()[:39]})
+S("check timing nav and min cno differ", P + ["--check_timing"], {**NK, "0624": bytes.fromhex("ffff0302" "00000000" "01000000" "1400" "6400" "6400" "2800" "2800" "003c0814" "0000" "0000" "03" "0000000000"), "0623": navx5(10)})
+S("timing min cno from receiver at 6", P + ["--configure_for_timing"], {**KEYS, "0623": navx5(6)}, stateful=True)
+S("timing silent navx5", P + ["--configure_for_timing"], {**KEYS, "0623": b"-"}, stateful=True)
+S("timing short navx5", P + ["--configure_for_timing"], {**KEYS, "0623": navx5()[:39]}, stateful=True)
+S("timing longer navx5", P + ["--configure_for_timing"], {**KEYS, "0623": navx5(6) + bytes(4)}, stateful=True)
 S("silent fix", P + ["-Q", "fix"], {**KEYS, "0107": b"-"}); S("silent version", P + ["-Q", "version"], {**KEYS, "0a04": b"-"}); S("silent sats", P + ["-Q", "satellites"], {**KEYS, "0135": b"-"})
 S("silent cfg", P + ["-Q", "config", "-vv"], {**KEYS, "0613": b"-"})
 S("bad baud", P + ["-b", "1234"]); S("bad baud text", P + ["-b", "abc"]); S("big baud", P + ["-b", "99999999999"])

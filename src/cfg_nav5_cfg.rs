@@ -11,6 +11,30 @@ pub const MIN_LEN: usize = 36;
 
 pub fn poll_frame() -> Vec<u8> { frame(CLASS, ID, &[]) }
 
+/// CFG-NAVX5, of which only minCNO (offset 12) is used.
+pub const NAVX5_ID: u8 = 0x23;
+pub const NAVX5_MIN_LEN: usize = 40;
+pub const MIN_CNO_KEY: &str = "navigation engine:minimum satellite c/no";
+
+/// getConfigMinCno(): the minimum signal strength (C/No, dBHz) a satellite needs to be used.  0, the default, leaves the
+/// receiver's own value alone and sends no CFG-NAVX5 message at all.  (NAV5's "c/no threshold" is a different thing.)
+pub fn min_cno(cfg: &Config, warn: &mut Vec<String>) -> u8 {
+    cfg.int(MIN_CNO_KEY, 0, 0, 255, warn) as u8
+}
+
+/// ubxConfigMinCno(): the polled CFG-NAVX5 with only minCNO applied (mask1 bit 3, no mask2), everything else as the
+/// receiver reported it.
+pub fn apply_navx5(polled: &[u8], min_cno: u8) -> Result<Vec<u8>, String> {
+    if polled.len() < NAVX5_MIN_LEN {
+        return Err(format!("unexpected CFG-NAVX5 message body size: {} bytes", polled.len()));
+    }
+    let mut b = polled.to_vec();
+    b[2..4].copy_from_slice(&0x0008u16.to_le_bytes());
+    b[4..8].copy_from_slice(&0u32.to_le_bytes());
+    b[12] = min_cno;
+    Ok(frame(CLASS, NAVX5_ID, &b))
+}
+
 /// The names a dynamic model may be written as (the first ten are the ones the warning mentions; the long spellings are
 /// what -Q config prints).
 const DYNAMIC_MODEL_NAMES: [(&str, i64); 13] = [
@@ -78,6 +102,32 @@ mod name_tests {
     use super::*;
 
     fn cfg(text: &str) -> Config { Config::parse_ini(text) }
+
+    #[test]
+    fn navx5_applies_only_min_cno() {
+        let mut polled = vec![0xAAu8; 40];
+        polled[0] = 2; // version
+        let f = apply_navx5(&polled, 25).unwrap();
+        let body = &f[6..f.len() - 2];
+        assert_eq!((f[2], f[3]), (0x06, 0x23));
+        assert_eq!(body.len(), 40);
+        assert_eq!(&body[2..8], &[0x08, 0, 0, 0, 0, 0]);
+        assert_eq!(body[12], 25);
+        for (i, v) in body.iter().enumerate() {
+            if !(2..8).contains(&i) && i != 12 { assert_eq!(*v, polled[i], "byte {i}"); }
+        }
+        assert!(apply_navx5(&polled[..39], 25).unwrap_err().contains("39 bytes"));
+    }
+
+    #[test]
+    fn min_cno_defaults_to_off_and_reads_the_key() {
+        let mut w = vec![];
+        assert_eq!(min_cno(&cfg("[navigation engine]\n"), &mut w), 0);
+        assert_eq!(min_cno(&cfg("[navigation engine]\nminimum satellite c/no = 25\n"), &mut w), 25);
+        assert!(w.is_empty());
+        assert_eq!(min_cno(&cfg("[navigation engine]\nminimum satellite c/no = 300\n"), &mut w), 0);
+        assert_eq!(w.len(), 1);
+    }
 
     #[test]
     fn dynamic_model_by_name_or_number() {

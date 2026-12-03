@@ -228,7 +228,15 @@ pub fn config_time_pulse<T: Transport>(u: &mut Ubx<T>, cfg: &Config, warn: &mut 
 pub fn config_nav_engine<T: Transport>(u: &mut Ubx<T>, cfg: &Config, warn: &mut Vec<String>) -> R {
     let polled = poll(u, 0x06, 0x24, &[], CFG_NAV5_MAX_MS, "problem getting navigation engine information from GPS")?;
     let f = cfg_nav5_cfg::apply(&polled, cfg, warn)?;
-    send_acked(u, &f, "problem sending navigation engine configuration to GPS")
+    send_acked(u, &f, "problem sending navigation engine configuration to GPS")?;
+    // the minimum satellite C/No (CFG-NAVX5), only if the configuration asks for one...
+    let min_cno = cfg_nav5_cfg::min_cno(cfg, warn);
+    if min_cno > 0 {
+        let polled = poll(u, 0x06, cfg_nav5_cfg::NAVX5_ID, &[], CFG_NAV5_MAX_MS, "problem getting minimum satellite C/No (CFG-NAVX5) from GPS")?;
+        let f = cfg_nav5_cfg::apply_navx5(&polled, min_cno)?;
+        send_acked(u, &f, "problem sending minimum satellite C/No (CFG-NAVX5) to GPS")?;
+    }
+    Ok(())
 }
 
 /// ubxConfigForTiming(): satellites, time pulse and navigation engine (each fatal), then each NMEA message on or off as

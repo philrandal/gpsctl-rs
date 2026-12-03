@@ -81,6 +81,13 @@ pub fn get_hardware<T: Transport>(u: &mut Ubx<T>) -> Result<mon_hw::Hardware, Ch
     mon_hw::decode(&body).map_err(|e| size_error("MON-HW", e.0))
 }
 
+/// pollNavx5(): CFG-NAVX5's minCNO, the minimum signal strength (dBHz) a satellite needs to be used.
+pub fn get_min_cno<T: Transport>(u: &mut Ubx<T>) -> Result<u8, Chain> {
+    let b = u.poll(0x06, 0x23, &[], CFG_NAV5_MAX_MS).map_err(|e| chain("problem getting minimum satellite C/No (CFG-NAVX5) from GPS", e))?;
+    if b.len() < 40 { return Err(size_error("CFG-NAVX5", b.len())); }
+    Ok(b[12])
+}
+
 pub fn get_version<T: Transport>(u: &mut Ubx<T>) -> Result<mon_ver::Version, Chain> {
     let body = u.poll(mon_ver::CLASS, mon_ver::ID, &[], MON_VER_MAX_MS).map_err(|e| poll_chain(vec![], e))?;
     Ok(mon_ver::decode(&body))
@@ -140,6 +147,8 @@ pub struct ReceiverConfig {
     pub dgnss_timeout_s: u8,
     pub cno_thresh_num_svs: u8,
     pub cno_thresh_db_hz: u8,
+    /// CFG-NAVX5 minCNO, the minimum signal strength (dBHz) a satellite needs; None if the GPS did not give it.
+    pub min_cno: Option<u8>,
     pub static_hold_max_dist_m: u16,
     pub utc_standard: u8,
     pub ant_cable_delay_ns: i16,
@@ -219,6 +228,9 @@ pub fn get_config<T: Transport>(u: &mut Ubx<T>) -> Result<ReceiverConfig, Chain>
     c.cno_thresh_db_hz = b[25];
     c.static_hold_max_dist_m = u16_at(&b, 28);
     c.utc_standard = b[30];
+
+    // the minimum satellite C/No (CFG-NAVX5) is an extra: if the GPS does not give it, it is left out, not an error...
+    c.min_cno = get_min_cno(u).ok();
 
     // time pulse 0
     let b = u.poll(0x06, 0x31, &[0], CFG_MAX_MS).map_err(|e| chain("problem getting time pulse information from GPS", e))?;
@@ -595,7 +607,7 @@ pub fn config_text(c: &ReceiverConfig, json: bool) -> String {
         // (the C code adds the channel count to the GNSS object before its record array is filled in, but after the
         // array has been attached: so the order of the keys is GNSS_records first, then the channel count)
         let gnss = obj(vec![("GNSS_records", J::Arr(recs)), ("number_of_tracking_channels", num(c.trk_chnnls))]);
-        let nav = obj(vec![
+        let mut nav_items = vec![
             ("dynamic_model", J::Str(dynamic_model_name(c.model).to_string())),
             ("fix_mode", J::Str(fix_mode_name(c.mode).to_string())),
             ("fixed_altitude_2D_meters", num(c.fixed_alt_m)),
@@ -611,7 +623,13 @@ pub fn config_text(c: &ReceiverConfig, json: bool) -> String {
             ("cno_threshold_dbhz", num(c.cno_thresh_db_hz)),
             ("static_hold_max_distance_meters", num(c.static_hold_max_dist_m)),
             ("utc_standard", J::Str(utc_type_name(c.utc_standard).to_string())),
-        ]);
+        ];
+        // (left out when the GPS did not give it; it goes after "cno_threshold_dbhz", as in the C code)
+        if let Some(m) = c.min_cno {
+            let at = nav_items.iter().position(|(k, _)| *k == "cno_threshold_dbhz").unwrap() + 1;
+            nav_items.insert(at, ("min_satellite_cno_dbhz", num(m)));
+        }
+        let nav = obj(nav_items);
         let freq_scale = if c.is_freq { 1.0 } else { 0.000001 };
         let len_scale = if c.is_length { 0.000001 } else { 0.000000023283064 };
         let time = obj(vec![
@@ -680,6 +698,10 @@ pub fn config_text(c: &ReceiverConfig, json: bool) -> String {
     p(format!("    Dynamic GNSS timeout:         {} seconds", c.dgnss_timeout_s));
     p(format!("    Threshold above C/No:         {} satellites", c.cno_thresh_num_svs));
     p(format!("    C/No threshold:               {} dBHz", c.cno_thresh_db_hz));
+    match c.min_cno {
+        Some(m) => p(format!("    Minimum satellite C/No:       {m} dBHz")),
+        None => p("    Minimum satellite C/No:       not available from the GPS".to_string()),
+    }
     p(format!("    Static hold max distance:     {} meters", c.static_hold_max_dist_m));
     p(format!("    UTC standard:                 {}", utc_type_name(c.utc_standard)));
     p("  Time pulse:".to_string());

@@ -1,4 +1,9 @@
-2026-12-02 - Phil Randal and Claude - Release 2.4.0
+2026-12-03 - Phil Randal and Claude - Release 2.4.0
+    As in the C program: new setting "Minimum satellite C/No" (UBX-CFG-NAVX5 minCNO; default 0 = leave the receiver's
+        value alone and send nothing), applied by --configure_for_timing and compared by --check_timing only when
+        above 0, and shown by -Q config ("Minimum satellite C/No", JSON "min_satellite_cno_dbhz"; left out if the GPS
+        does not give it).  New cfg_nav5_cfg::min_cno() and apply_navx5(), queries::get_min_cno(); ReceiverConfig
+        gains min_cno.  Three new unit tests; 15 new comparison scenarios against the C program.
     As in the C program: new query -Q hardware (UBX-MON-HW: antenna status and power, jamming state and indicator, noise
         level, automatic gain control; English or JSON), and a new eighth check "Hardware" in --check_timing (FAIL on a
         short or open antenna or jamming at warning or critical; SKIP if the receiver does not answer).  New mon_hw.rs,
