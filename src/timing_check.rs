@@ -97,6 +97,13 @@ pub fn evaluate(rc: &ReceiverConfig, hw: Option<Hardware>, fix: Result<(Fix, Opt
     nav.num("satellites above the C/No threshold", "", rc.cno_thresh_num_svs as i64, cfg.int("navigation engine:threshold above c/no", 8, 0, 255, warn));
     nav.num("C/No threshold", " dBHz", rc.cno_thresh_db_hz as i64, cfg.int("navigation engine:c/no threshold", 20, 0, 255, warn));
     nav.num("static hold max distance", " m", rc.static_hold_max_dist_m as i64, cfg.int("navigation engine:static hold max distance", 0, 0, 65535, warn));
+    let exp_min_cno = crate::cfg_nav5_cfg::min_cno(cfg, warn);
+    if exp_min_cno > 0 {
+        match rc.min_cno {
+            Some(got) => nav.num("minimum satellite C/No", " dBHz", got as i64, exp_min_cno as i64),
+            None => nav.add(format!("minimum satellite C/No could not be read from the receiver, the configuration says {exp_min_cno} dBHz")),
+        }
+    }
     let exp_utc = utc_standard(cfg, "navigation engine:utc standard", 3, warn);
     if rc.utc_standard != exp_utc {
         nav.add(format!("UTC standard is {}, the configuration says {}", queries::utc_type_name(rc.utc_standard), queries::utc_type_name(exp_utc)));
@@ -266,6 +273,28 @@ mod tests {
         assert_eq!(find(&checks, "Time pulse").detail, "UTC time base, UTC parameters available, next edge quantization error -1.681 ns");
         assert_eq!(find(&checks, "Hardware").detail, "antenna OK (power on), jamming OK, noise 85, AGC 52.3%");
         assert!(warn.is_empty());
+    }
+
+    fn min_cno_check(rc_min: Option<u8>, configured: &str) -> Check {
+        let mut cfg = Config::new();
+        cfg.set("navigation engine:minimum satellite c/no", configured);
+        let rc = ReceiverConfig { min_cno: rc_min, ..matching_receiver() };
+        let checks = evaluate(&rc, good_hw(), Ok((pvt(7, 30), good_pulse())), &cfg, &mut vec![]);
+        find(&checks, "Navigation engine").clone()
+    }
+
+    #[test]
+    fn min_cno_is_checked_only_when_configured() {
+        // not configured (0): whatever the receiver has (or wasn't asked) is fine
+        assert_eq!(min_cno_check(None, "0").status, Status::Pass);
+        assert_eq!(min_cno_check(Some(6), "0").status, Status::Pass);
+        // configured and equal
+        assert_eq!(min_cno_check(Some(25), "25").status, Status::Pass);
+        // configured and different, or unreadable
+        let c = min_cno_check(Some(6), "25");
+        assert_eq!((c.status, c.detail.as_str()), (Status::Fail, "minimum satellite C/No is 6 dBHz, the configuration says 25 dBHz"));
+        let c = min_cno_check(None, "25");
+        assert_eq!((c.status, c.detail.as_str()), (Status::Fail, "minimum satellite C/No could not be read from the receiver, the configuration says 25 dBHz"));
     }
 
     fn hw_check(h: Option<Hardware>) -> Check {
