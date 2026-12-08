@@ -1,3 +1,17 @@
+2026-12-08 - Phil Randal and Claude - Release 2.4.1
+    No code change; the version number moves to 2.4.1 to match the C program.  The files under etc/ are the same as the C
+        program's, byte for byte: chrony.conf reads the PPS edge directly from /dev/pps0 ("lock GPS", "filter 4 minsamples 8
+        maxsamples 24", "prefer") with the NMEA time from gpsd kept as a "noselect" source; new etc/default/gpsd; the gpsd
+        override adds PartOf=chrony.service; ublox-init.service logs gpsctl's version at start; new optional
+        etc/chrony/chrony.tempcomp (hardware dependent, measured on one Raspberry Pi 5 only; the tempcomp line in
+        chrony.conf stays commented out).  The README's install steps, file table, boot order and chrony.conf notes cover
+        them, and it documents the author's kernel command line options "nohz=off cpuidle.off=1" (Pi 5 only, benefit not
+        measured separately) and names the Raspberry Pi 5 as the board the etc/ files have been run on.  The test counts
+        in "Status and testing" are brought up to date (104 unit tests, 221 comparison scenarios).
+    The C program's hardening in this release (slBuffer bounds and size checks, concat(), ubxGetConfig() ownership,
+        iterative printReturn(), the EH macro) has no Rust counterpart: slices are bounds checked, allocations free
+        themselves and print_chain() already loops.
+
 2026-12-03 - Phil Randal and Claude - Release 2.4.0
     As in the C program: new setting "Minimum satellite C/No" (UBX-CFG-NAVX5 minCNO; default 0 = leave the receiver's
         value alone and send nothing), applied by --configure_for_timing and compared by --check_timing only when
