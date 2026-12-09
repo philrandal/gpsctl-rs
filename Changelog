@@ -1,3 +1,12 @@
+Unreleased - Phil Randal and Claude
+    No code change.  The etc/ files are the C program's, byte for byte: ntp-hw-tune.service also keeps the Raspberry Pi 5's
+        RP1 PCIe link out of its L1 low-power state (about 8.5 us to about 3.0 to 3.2 us of PPS timestamp delay on the
+        author's board, measured with ppsbias).  The README matches the C program's: EEE on a Pi 5 is turned off with
+        dtparam=eee=off, the PPS input has a config.txt block with model filters for the 64-bit boards (only pps-rp1,pin=18
+        has been run), a paragraph links the measurement of the Pi 5's systematic PPS delay, and a paragraph on the Pi 5's fan
+        (its default curve makes the board temperature swing by about 4 C, and the oscillator's frequency follows it at
+        about 0.115 ppm per C) offers two untested ways to keep the temperature steady.
+
 2026-12-08 - Phil Randal and Claude - Release 2.4.1
     No code change; the version number moves to 2.4.1 to match the C program.  The files under etc/ are the same as the C
         program's, byte for byte: chrony.conf reads the PPS edge directly from /dev/pps0 ("lock GPS", "filter 4 minsamples 8
@@ -6,8 +15,7 @@
         etc/chrony/chrony.tempcomp (hardware dependent, measured on one Raspberry Pi 5 only; the tempcomp line in
         chrony.conf stays commented out).  The README's install steps, file table, boot order and chrony.conf notes cover
         them, and it documents the author's kernel command line options "nohz=off cpuidle.off=1" (Pi 5 only, benefit not
-        measured separately) and names the Raspberry Pi 5 as the board the etc/ files have been run on, and explains turning EEE off on the Pi 5 with
-        dtparam=eee=off (ethtool cannot do it there).  The test counts
+        measured separately) and names the Raspberry Pi 5 as the board the etc/ files have been run on.  The test counts
         in "Status and testing" are brought up to date (104 unit tests, 221 comparison scenarios).
     The C program's hardening in this release (slBuffer bounds and size checks, concat(), ubxGetConfig() ownership,
         iterative printReturn(), the EH macro) has no Rust counterpart: slices are bounds checked, allocations free
