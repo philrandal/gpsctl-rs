@@ -131,6 +131,7 @@ with Raspberry Pi OS (NetworkManager); other setups may need adjusting.
 | `etc/gpsctl.conf` | `/etc/gpsctl.conf` | the receiver settings gpsctl applies at boot and checks against (the variants `gpsctl.conf.default`, `.loose` and `.ublox` are alternatives) |
 | `etc/default/gpsctl` | `/etc/default/gpsctl` | the options `ublox-init.service` passes to gpsctl (`PARAMS`) and to the boot check (`CHECK_PARAMS`) |
 | `etc/default/gpsd` | `/etc/default/gpsd` | gpsd's devices (`/dev/ttyAMA0` and `/dev/pps0`) and options |
+| `etc/systemd/system/gpsfeed.service` | `/etc/systemd/system/` | optional prototype: runs `gpsfeed` in place of gpsd (see below) |
 
 Boot order is `ublox-init`, then `chrony`, then `gpsd`.  gpsd must start after chrony because it connects to the SOCK
 refclock socket that chrony creates, and `PartOf=chrony.service` makes systemd restart gpsd whenever chrony is restarted
@@ -242,6 +243,62 @@ threshold.  If it does not, the alternative is a fan that runs all the time at l
 
 A healthy `chronyc sources` shows the PPS source selected (`#*`) with an offset of a few hundred nanoseconds or
 less, and the network servers as `^-`.
+
+### gpsfeed: feeding chrony without gpsd (prototype)
+`gpsfeed` (the Rust twin of the C program of the same name, `src/gpsfeed.rs` and `src/bin/gpsfeed.rs`) is an optional, experimental program that does gpsd's one job in this setup: it tells chrony which second each
+PPS pulse belongs to.  It reads the receiver's time messages and writes a sample to the same chrony SOCK refclock socket
+that gpsd uses, so gpsd can be left out.  chrony still reads the PPS signal itself, and `chrony.conf` does not change
+(keep the `refclock SOCK ... refid GPS ... noselect` line and the PPS line with `lock GPS`).  It reads `/etc/gpsctl.conf`
+and, apart from the port, uses a new section:
+
+    [chrony]
+    # must match the path in chrony.conf's "refclock SOCK" line (this is the default)
+    socket = /var/run/chrony.clk.ttyAMA0.sock
+    # nmea (default): time from NMEA ZDA, or RMC if no ZDA arrives for 3 s; both need a valid fix (RMC status A).
+    # ubx: time and fix from UBX-NAV-PVT, which gpsfeed asks the receiver to send once a second, so every NMEA
+    # sentence can be off
+    source = ubx
+    # send the leap-second indicator (UBX-NAV-TIMELS, polled every 30 s)
+    leap = yes
+
+* The sample is the arrival time and the difference between it and the receiver's UTC time.  chrony only needs the second
+  to be right (within half a second), so the few-millisecond jitter of a serial read does not matter, but the delay does
+  show up in the `GPS` line of `chronyc sources`; on the author's Pi 5 it is about 45 ms with either source, against the
+  41.5 ms `offset` that was set for gpsd, so the `GPS` line reads about +4 ms.  The `offset` option can be changed to match.
+* With `-a`, gpsfeed listens at `-B` first and, if no valid NMEA sentence or UBX frame comes through, at the other standard
+  rates between `autobaud minimum` and `autobaud maximum` in `[gpsctl]` (the keys gpsctl uses), highest first, 1.5 s each.  It
+  only listens: a request sent at a wrong rate causes frame errors, and after about 100 the receiver switches its UART
+  receiver off for minutes.  The search also runs when bytes keep arriving but none of it has been valid for 10 s (a receiver
+  that was reset comes back at 9600), at most once a minute.  Valid messages without a fix are not a rate problem and start
+  no search.  gpsfeed then follows the receiver to the rate it found and does not set it back: that is `ublox-init`'s job at
+  the next boot.  Without `-a`, garbled data is reported once ("wrong baud rate? (see -a)"), and its own requests (the
+  leap poll, the NAV-PVT request) are not sent while the data is garbled.
+* Nothing is sent without a valid fix.  If no sample has been sent for 10 s, it says so once (for example when RMC or ZDA
+  has been turned off in `gpsctl.conf`).  If the port hangs up it is reopened every 2 s.  If chrony is restarted it
+  reports that sending failed, once, and carries on when the socket is back.
+* `-v` prints each sample, `-vv` also the leap data from the receiver and bad checksums.  `-B` is the baud rate (default
+  115200), `-a` finds the receiver's rate (see the next point; the unit uses `-a -B 115200`), `-c` another config file, `-s` another socket,
+  `-V` prints the version and build details (the same four lines as `gpsctl -V`) and `-h` or `--help` lists the options;
+  every option also has a long form (`--baud`, `--config`, `--socket`, `--verbose`, `--version`, `--help`).
+* It must run as root: chrony's socket is `root:root` with mode 0755.  It does not catch SIGTERM; the default action ends it, which is fine for the service.
+* The C program was run by hand on a Raspberry Pi 5 with a u-blox M8Q (NMEA source, then UBX source); this Rust build has only run against fake receivers, where it matches the C program.  On the C program: chrony kept the PPS source selected
+  (`#*`) with the `GPS` source reachable, restarting chrony for a few seconds was recovered, and the receiver answered the
+  leap query (18 s, no leap second pending).  Not yet run: the systemd unit, a long run, a leap second, unplugging a real
+  port, and RMC as the time source on a real receiver.
+* The sample's leap field is 1 (insert) or 2 (delete) only when the receiver says a leap second is due within 24 hours;
+  chrony may ignore it from a `noselect` source, and `leapseclist` in `chrony.conf` still applies either way.
+
+To use it instead of gpsd (`gpsfeed.service` stops gpsd when it starts):
+
+        cargo build --release --bin gpsfeed        # or ./build.sh, which builds both programs into dist/
+    sudo cp target/release/gpsfeed /usr/local/bin/
+    sudo cp etc/systemd/system/gpsfeed.service /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl disable --now gpsd.socket gpsd
+    sudo systemctl enable --now gpsfeed
+
+`ublox-init` still runs first and configures the receiver as before.  To go back, `sudo systemctl disable --now gpsfeed`
+and re-enable `gpsd` (and `gpsd.socket`).
 
 ## Usage
 
@@ -496,7 +553,7 @@ An example which configures for Galileo satellites:
     User configurable delay = 0
 
 ## Status and testing
-See [docs/STATUS.md](docs/STATUS.md): 104 unit tests; a comparison against the real C program in 221 command-line
+See [docs/STATUS.md](docs/STATUS.md): 129 unit tests (104 for gpsctl, 25 for gpsfeed); a comparison against the real C program in 221 command-line
 scenarios (identical output and identical frames sent to a fake receiver); the main options run on a real u-blox M8
 (protocol 18) on a Raspberry Pi UART. Not yet run on real hardware: the cross-compile step of `build.sh`, the
 listen-first autobaud pass, UTC standards 5/8/9. The [Changelog](Changelog) includes the C program's history.

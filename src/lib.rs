@@ -25,6 +25,7 @@ pub mod mon_hw;
 pub mod queries;
 pub mod timing_check;
 pub mod cli;
+pub mod gpsfeed;
 
 /// Round to nearest, half away from zero (gpsctl's scaleRound()).  Plain truncation would turn
 /// 1.15 * 100.0 (= 114.99999999999999) into 114.

@@ -1,4 +1,10 @@
 Unreleased - Phil Randal and Claude
+    gpsfeed (prototype): the Rust twin of the C program of the same name (src/gpsfeed.rs, src/bin/gpsfeed.rs; build.sh builds
+        it too).  It feeds chrony's SOCK refclock from NMEA (ZDA, or RMC when ZDA is missing) or, with [chrony] source = ubx,
+        from UBX-NAV-PVT, with the leap indicator from UBX-NAV-TIMELS, port reopening, a 10 s "no sample" warning, and the same
+        log text as the C program; -a (listen-only search for the receiver's rate), -V, --help and long options as in C; etc/systemd/system/gpsfeed.service is the C repo's file, byte for byte.  25 new unit tests (they include the command line and the rate search)
+        (129 in all).  On the fake receivers it matches the C program for the NMEA, RMC-fallback, UBX, leap and unplug/replug
+        cases.  The C program has been run on a real receiver; this Rust build has not.
     No code change.  The etc/ files are the C program's, byte for byte: ntp-hw-tune.service also keeps the Raspberry Pi 5's
         RP1 PCIe link out of its L1 low-power state (about 8.5 us to about 3.0 to 3.2 us of PPS timestamp delay on the
         author's board, measured with ppsbias).  The README matches the C program's: EEE on a Pi 5 is turned off with

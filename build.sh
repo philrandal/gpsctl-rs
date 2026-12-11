@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds the gpsctl binary for a 64-bit Raspberry Pi (aarch64) into dist/.
+# Builds the gpsctl and gpsfeed binaries for a 64-bit Raspberry Pi (aarch64) into dist/.
 #
-#   ./build.sh                 build dist/gpsctl-aarch64-unknown-linux-gnu
+#   ./build.sh                 build dist/gpsctl-aarch64-unknown-linux-gnu (and dist/gpsfeed-...)
 #   RUN_TESTS=1 ./build.sh     run the test suite (on this machine) first
 #   TARGET=<triple> ./build.sh build for another Rust target (e.g. x86_64-unknown-linux-gnu)
 #
@@ -40,12 +40,15 @@ if [ "${RUN_TESTS:-0}" = "1" ]; then
     cargo test --release --locked
 fi
 
-echo "Building $BIN for $TARGET ..."
-cargo build --release --locked --bin "$BIN" --target "$TARGET"
+# gpsfeed is the optional prototype that feeds chrony's SOCK refclock in place of gpsd (see README.md)
+for BIN in gpsctl gpsfeed; do
+    echo "Building $BIN for $TARGET ..."
+    cargo build --release --locked --bin "$BIN" --target "$TARGET"
 
-mkdir -p dist
-OUT="dist/$BIN-$TARGET"
-cp "target/$TARGET/release/$BIN" "$OUT"
-echo "Built $OUT"
-file "$OUT" 2>/dev/null || true
-echo "Copy it to the Pi, e.g.:  scp $OUT pi@raspberrypi:gpsctl"
+    mkdir -p dist
+    OUT="dist/$BIN-$TARGET"
+    cp "target/$TARGET/release/$BIN" "$OUT"
+    echo "Built $OUT"
+    file "$OUT" 2>/dev/null || true
+done
+echo "Copy them to the Pi, e.g.:  scp dist/gpsctl-$TARGET pi@raspberrypi:gpsctl"
