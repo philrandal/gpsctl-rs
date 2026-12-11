@@ -54,7 +54,24 @@ def mask_build(text):
     return re.sub(r"^(built|architecture|compiler) .*$", r"\1 @BUILD", text, flags=re.M)
 
 
+CONF = "/etc/gpsctl.conf"
+def with_conf_baud(env_extra):
+    """CONF_BAUD=<text>: runs with "baud rate = <text>" added to [gpsctl] in /etc/gpsctl.conf (both programs read that file).
+    Returns the original text to put back afterwards, or None."""
+    if "CONF_BAUD" not in env_extra: return None
+    orig = open(CONF).read()
+    assert "\nbaud rate" not in orig, "the test config must not set baud rate itself"
+    open(CONF, "w").write(orig.replace("[gpsctl]\n", "[gpsctl]\nbaud rate = " + env_extra["CONF_BAUD"] + "\n", 1))
+    return orig
+
 def run(tool, args, env_extra, keys, stateful, timeout=60):
+    orig = with_conf_baud(env_extra)
+    try:
+        return run_one(tool, args, env_extra, keys, stateful, timeout)
+    finally:
+        if orig is not None: open(CONF, "w").write(orig)
+
+def run_one(tool, args, env_extra, keys, stateful, timeout=60):
     log = f"/tmp/cmp_{os.getpid()}_{os.path.basename(tool)}.log"
     fake = subprocess.Popen([sys.executable, os.path.join(HERE, env_extra.get("FAKE_SCRIPT", "fake_any.py")), log] + [f"{k}={v.hex()}" for k, v in keys.items()],
                             stdout=subprocess.PIPE, text=True, env={**os.environ, **env_extra, "FAKE_STATEFUL": "1" if stateful else "0"})
@@ -138,6 +155,24 @@ S("autobaud maxbaud", P + ["-a", "-vv", "-X", "115200"], at(57600), env={"FAKE_B
 S("autobaud min and max", P + ["-a", "-v", "-M", "57600", "-X", "115200"], at(57600), env={"FAKE_BAUD": "57600"})
 S("autobaud max below receiver", P + ["-a", "-v", "-X", "57600"], at(115200), env={"FAKE_BAUD": "115200"})
 S("autobaud min=max", P + ["-a", "-vv", "-M", "115200", "-X", "115200"], at(115200), env={"FAKE_BAUD": "115200"})
+S("conf baud: autobaud probes it first", P + ["-a", "-vv"], at(115200), env={"FAKE_BAUD": "115200", "CONF_BAUD": "115200"})
+S("conf baud: autobaud probes it first -v", P + ["-a", "-v"], at(115200), env={"FAKE_BAUD": "115200", "CONF_BAUD": "115200"})
+S("conf baud: autobaud miss", P + ["-a", "-vv", "-X", "57600"], at(115200), env={"FAKE_BAUD": "115200", "CONF_BAUD": "115200"})
+S("conf baud: -B overrides it for -a", P + ["-a", "-vv", "-B", "57600"], at(57600), env={"FAKE_BAUD": "57600", "CONF_BAUD": "115200"})
+S("conf baud: configure moves the receiver", P + ["--configure_for_timing", "-vv"], stateful=True, env={"CONF_BAUD": "230400"})
+S("conf baud: configure moves the receiver -v", P + ["--configure_for_timing", "-v"], stateful=True, env={"CONF_BAUD": "230400"})
+S("conf baud: configure, already there", P + ["--configure_for_timing", "-vv"], stateful=True, env={"CONF_BAUD": "115200"})
+S("conf baud: configure, -B wins", P + ["--configure_for_timing", "-B", "115200", "-vv"], stateful=True, env={"CONF_BAUD": "230400"})
+S("conf baud: configure, -B moves, then config does not", P + ["-B", "230400", "--configure_for_timing", "-vv"], stateful=True, env={"CONF_BAUD": "230400"})
+S("conf baud: 0 leaves it alone", P + ["--configure_for_timing", "-vv"], stateful=True, env={"CONF_BAUD": "0"})
+S("conf baud: a query never moves it", P + ["-Q", "version", "-vv"], stateful=True, env={"CONF_BAUD": "230400"})
+S("conf baud: satellites never move it", P + ["--satellites", "-vv"], stateful=True, env={"CONF_BAUD": "230400"})
+S("conf baud: check never moves it", P + ["--check_timing"], stateful=True, env={"CONF_BAUD": "230400"})
+S("conf baud: not a rate", P + ["-Q", "version"], env={"CONF_BAUD": "1234"})
+S("conf baud: not a number", P + ["-Q", "version"], env={"CONF_BAUD": "fast"})
+S("conf baud: negative", P + ["-Q", "version"], env={"CONF_BAUD": "-9600"})
+S("conf baud: not a rate, autobaud", P + ["-a", "-vv"], at(115200), env={"FAKE_BAUD": "115200", "CONF_BAUD": "1234"})
+S("conf baud: configure silent receiver", P + ["--configure_for_timing"], {**KEYS, "0600": b"-"}, stateful=True, env={"CONF_BAUD": "230400"})
 S("autobaud newbaud nmea sync", P + ["-a", "nmea", "-v", "-B", "115200", "-X", "230400", "-M", "115200"])
 S("maxbaud no auto", P + ["-X", "115200"]); S("maxbaud bad", P + ["-a", "-X", "1234"]); S("maxbaud text", P + ["-a", "-X", "abc"])
 S("min above max", P + ["-a", "-M", "115200", "-X", "9600"]); S("min above max long", P + ["-a", "--minbaud=921600", "--maxbaud=460800"])
@@ -248,6 +283,7 @@ for name, args, keys, stateful, env in scen:
     b = run(RUST, args, env, keys, stateful)
     same = a[:4] == b[:4]
     if os.environ.get("SHOW_STDERR") and a[2]: print("  C stderr:", repr(a[2]))
+    if os.environ.get("SHOW"): print("  C stdout:", a[1].replace("\n", "\n    "), "\n  C sets:", [x[:24] for x in a[3].split("\n") if x], "\n  C stderr:", repr(a[2]))
     print(("ok   " if same else "DIFF ") + name + f"   (exit {a[0]}/{b[0]}, {a[4]:.1f}s/{b[4]:.1f}s)", flush=True)
     if not same:
         fails += 1

@@ -2,7 +2,7 @@
 //! needed.  Port of gpsfeed.c; the sample, the gating and the log text are the same.
 //!
 //! chrony reads the PPS edge itself; this only labels the second (use it with `noselect`).  The time comes from NMEA
-//! ZDA (RMC if no ZDA arrives for 3 s) or, with `[chrony] source = ubx`, from UBX-NAV-PVT.  The leap indicator comes
+//! ZDA (RMC if no ZDA arrives for 3 s) or, with `[gpsfeed] source = ubx`, from UBX-NAV-PVT.  The leap indicator comes
 //! from UBX-NAV-TIMELS, polled every 30 s.  The pure parts live here so they can be tested; `src/bin/gpsfeed.rs` has
 //! the port loop.
 
@@ -226,18 +226,19 @@ pub const HELP: &str = "gpsfeed - feed chrony's SOCK refclock from a u-blox rece
 
 usage: gpsfeed [options]
 
-  -a, --autobaud       find the receiver's rate: listen at -B first, then at the other rates between
+  -a, --autobaud       find the receiver's rate: listen at -B (or \"baud rate\") first, then at the other rates between
                        [gpsctl] autobaud minimum and maximum, at the start and whenever the data turns
                        garbled (it only listens; nothing is sent while looking)
-  -B, --baud=RATE      serial rate of the receiver (default 115200); with -a, the first rate tried
+  -B, --baud=RATE      serial rate of the receiver (default: \"baud rate\" in
+                       gpsctl.conf, else 115200); with -a, the first rate tried
   -c, --config=FILE    configuration file (default $GPSCTL_CONF, else /etc/gpsctl.conf)
-  -s, --socket=PATH    chrony's SOCK refclock socket (default: [chrony] socket in the
+  -s, --socket=PATH    chrony's SOCK refclock socket (default: [gpsfeed] socket in the
                        configuration, else /var/run/chrony.clk.ttyAMA0.sock)
   -v, --verbose        show each sample; given twice, also the leap data and bad checksums
   -V, --version        print the version and exit
   -h, --help           print this help and exit
 
-The configuration file is gpsctl's: [gpsctl] port, and [chrony] socket, source (nmea or ubx)
+The configuration file is gpsctl's: [gpsctl] port, and [gpsfeed] socket, source (nmea or ubx)
 and leap (yes or no).  Run it as root; chrony's socket is root-only.  Use it instead of gpsd,
 not with it: they would both want the port.
 ";
@@ -613,7 +614,7 @@ impl Feed {
         if self.use_ubx {
             self.say("gpsfeed: no sample sent for 10 s: no UBX-NAV-PVT with a valid fix is arriving".to_string());
         } else {
-            self.say("gpsfeed: no sample sent for 10 s: no ZDA (or RMC) with a valid fix is arriving; enable NMEA RMC and ZDA in gpsctl.conf, or set [chrony] source = ubx".to_string());
+            self.say("gpsfeed: no sample sent for 10 s: no ZDA (or RMC) with a valid fix is arriving; enable NMEA RMC and ZDA in gpsctl.conf, or set [gpsfeed] source = ubx".to_string());
         }
     }
 
