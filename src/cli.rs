@@ -113,7 +113,7 @@ const DEFS: [Def; 24] = [
     def(Id::MaxBaud, 1, "maxbaud", 'X', Arg::Required, "baud rate", "specify maximum baud rate for autobaud (default is '921600', or \"autobaud maximum\" in gpsctl.conf); any standard rate is allowed"),
     def(Id::Sync, 1, "sync", 's', Arg::Optional, "method", "synchronize using ascii, nmea, ubx data (default is ubx)"),
     def(Id::FactoryReset, 1, "factory_reset", '\0', Arg::Required, "yes", "restore the GPS to its factory defaults, erasing its saved configuration; the GPS goes back to 9600 baud"),
-    def(Id::NewBaud, 1, "newbaud", 'B', Arg::Required, "baud rate", "change the U-Blox and host baud rates to the specified standard rate (with -a, that rate is also tried first)"),
+    def(Id::NewBaud, 1, "newbaud", 'B', Arg::Required, "baud rate", "change the U-Blox and host baud rates to the specified standard rate (with -a, that rate is also tried first); overrides \"baud rate\" in gpsctl.conf, which --configure_for_timing applies"),
     def(Id::Nmea, 1, "nmea", 'n', Arg::Required, "yes/no", "configure whether the GPS sends NMEA data to the serial port (see \"Yes or no values\" below)"),
     def(Id::Query, 1, "query", 'Q', Arg::Required, "query type", "query the GPS for info (see \"Query types\" below)"),
     def(Id::Galileo, 1, "galileo", '\0', Arg::None, "", "configure the GPS for Galileo Satellites"),
@@ -340,6 +340,7 @@ struct ClientData {
     min_baud: u32,
     max_baud: u32,
     new_baud: u32,
+    config_baud: u32, // "baud rate" in gpsctl.conf: the rate the receiver belongs at (0: leave it alone)
     nmea: i32, // -1: leave the receiver's NMEA setting alone
     json: bool,
     echo_seconds: i32,
@@ -547,10 +548,15 @@ fn trying_message(first_baud: u32, max_baud: u32, min_baud: u32) -> String {
     }
 }
 
+/// The rate the receiver is expected to be at, and belongs at: -B if it was given, else "baud rate" in gpsctl.conf, else 0.
+fn expected_baud(cd: &ClientData) -> u32 {
+    if cd.new_baud > 0 { cd.new_baud } else { cd.config_baud }
+}
+
 fn action_autobaud(s: &mut Session) -> Result<(), Chain> {
     let method = s.cd.sync_method;
     if v2!(s) { println!("Automatically determining baud rate..."); }
-    let (min_baud, max_baud, first_baud) = (s.cd.min_baud, s.cd.max_baud, s.cd.new_baud);
+    let (min_baud, max_baud, first_baud) = (s.cd.min_baud, s.cd.max_baud, expected_baud(&s.cd));
     let u = s.u.as_mut().unwrap();
     // (C closes the port whenever autobaud fails, so the recovery step finds it unusable and reopens it)
     if let Err(e) = u.set_baud(max_baud) {
@@ -565,7 +571,7 @@ fn action_autobaud(s: &mut Session) -> Result<(), Chain> {
     // at the rate where that is heard.  A receiver with NMEA off says nothing, and then we fall back to polling at
     // every rate...
     //
-    // The expected rate (-B) comes before even that: one poll there finds a receiver that is already at that rate, whether
+    // The expected rate (-B, or "baud rate" in gpsctl.conf) comes before even that: one poll there finds a receiver that is already at that rate, whether
     // or not its NMEA output is on.  A miss costs the receiver one short message...
     let mut sweep_first = first_baud;     // the rate the polling sweep tries first (0 for none)
     let mut found_passively = None;
@@ -672,14 +678,21 @@ fn action_baud(s: &mut Session) -> Result<(), Chain> {
     Ok(())
 }
 
-fn action_new_baud(s: &mut Session) -> Result<(), Chain> {
-    if v2!(s) { println!("Changing baud rate to {}...", s.cd.new_baud); }
-    let new = s.cd.new_baud;
+/// changeBaudTo(): changes the receiver's UART rate and the host's to `new` (nothing is sent if the receiver is already
+/// there) and keeps our idea of the current rate in step with the port.
+fn change_baud_to(s: &mut Session, new: u32) -> Result<(), Chain> {
+    if v2!(s) { println!("Changing baud rate to {new}..."); }
     let verbosity = s.cd.verbosity;
     cfg_prt::change_baud_say(s.u.as_mut().unwrap(), new, &mut |level, text| {
         if verbosity >= level as i32 { println!("{text}"); }
     }).map_err(|e| wrap("failed to change baud rate", one(e.to_string())))?;
     s.cd.baud = new;
+    Ok(())
+}
+
+fn action_new_baud(s: &mut Session) -> Result<(), Chain> {
+    let new = s.cd.new_baud;
+    change_baud_to(s, new)?;
     apply_nmea_best_effort(s);
     Ok(())
 }
@@ -755,6 +768,12 @@ fn action_timing(s: &mut Session) -> Result<(), Chain> {
     sync_and_apply_nmea(s)?;
     let mut warn = Vec::new();
     queries::warn_if_not_m8(s.u.as_mut().unwrap());
+    // "baud rate" in gpsctl.conf says where the receiver belongs, so move it there (-B, if given, has already done that,
+    // as its action comes first; nothing is sent if the receiver is already at the rate)
+    if s.cd.config_baud > 0 && s.cd.new_baud == 0 {
+        let rate = s.cd.config_baud;
+        change_baud_to(s, rate)?;
+    }
     let verbosity = s.cd.verbosity;
     let r = commands::config_for_timing_say(s.u.as_mut().unwrap(), &s.cfg, &mut warn, &mut |l, t| { if verbosity >= l as i32 { println!("{t}"); } });
     print_warnings(s, &warn);
@@ -902,6 +921,14 @@ pub fn run(args: &[String]) -> i32 {
     };
     let min_baud = config_baud("gpsctl:autobaud minimum", 9600, &mut warn);
     let max_baud = config_baud("gpsctl:autobaud maximum", 921600, &mut warn);
+    // getConfigBaudOrNone(): 0 (or no entry) leaves the receiver alone, anything else must be a standard rate
+    let config_baud_rate = {
+        let b = cfg.int("gpsctl:baud rate", 0, 0, i32::MAX as i64, &mut warn);
+        if b != 0 && !VALID_BAUDS.contains(&(b as u32)) {
+            warn.push(format!("gpsctl:baud rate = {b} is not a valid baud rate (4800, 9600, 19200, etc.); ignoring it"));
+            0
+        } else { b as u32 }
+    };
     // getConfigBool("nmea:enabled", -1): yes, no, or "leave it alone" (not set, or not understood)
     let nmea = match cfg.get("nmea:enabled") {
         None => -1,
@@ -916,7 +943,7 @@ pub fn run(args: &[String]) -> i32 {
 
     let mut s = Session {
         cd: ClientData {
-            verbosity, sync_method, port: None, baud: 0, min_baud, max_baud, new_baud: 0, nmea, json: false, echo_seconds: 0,
+            verbosity, sync_method, port: None, baud: 0, min_baud, max_baud, new_baud: 0, config_baud: config_baud_rate, nmea, json: false, echo_seconds: 0,
             query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false,
         },
         cfg,

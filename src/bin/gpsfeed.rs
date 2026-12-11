@@ -2,7 +2,7 @@
 //! needed.  The Rust twin of gpsfeed.c: `gpsfeed [-B baud] [-c conf] [-s socket] [-v] [-V] [-h]` (see `gpsfeed --help`).
 //!
 //! Configuration (gpsctl.conf; the file is /etc/gpsctl.conf, or $GPSCTL_CONF, or -c): `[gpsctl] port`, and
-//! `[chrony] socket`, `leap` (yes/no), `source` (nmea or ubx).  Run it as root: chrony's socket is root-only.
+//! `[gpsfeed] socket`, `leap` (yes/no), `source` (nmea or ubx).  Run it as root: chrony's socket is root-only.
 use gpsctl_rs::config::Config;
 use gpsctl_rs::cli::version_text_for;
 use gpsctl_rs::gpsfeed::{parse_args, pvt_enable, rates_to_try, timels_poll, Arrival, Detector, Feed, Parsed, HELP};
@@ -68,7 +68,6 @@ fn run() -> i32 {
     };
     let conf_file = args.conf.unwrap_or_else(|| std::env::var("GPSCTL_CONF").unwrap_or_else(|_| "/etc/gpsctl.conf".to_string()));
     let sock_override = args.socket;
-    let baud: u32 = args.baud.unwrap_or(115200);
     let verbose: u32 = args.verbose;
     let autobaud = args.autobaud;
 
@@ -81,17 +80,25 @@ fn run() -> i32 {
     };
     let cfg = Config::parse_ini(&text);
     let port = cfg.get("gpsctl:port").unwrap_or("/dev/serial0").to_string();
-    let sock_path = sock_override.unwrap_or_else(|| cfg.get("chrony:socket").unwrap_or("/var/run/chrony.clk.ttyAMA0.sock").to_string());
+    let sock_path = sock_override.unwrap_or_else(|| cfg.get("gpsfeed:socket").unwrap_or("/var/run/chrony.clk.ttyAMA0.sock").to_string());
     let mut warn = Vec::new();
+    // -B, else the rate gpsctl keeps the receiver at ("baud rate": 0 or no entry means no preference), else 115200
+    let baud: u32 = args.baud.unwrap_or_else(|| {
+        let b = cfg.int("gpsctl:baud rate", 0, 0, i32::MAX as i64, &mut warn) as u32;
+        if b != 0 && !gpsctl_rs::serial::VALID_BAUDS.contains(&b) {
+            warn.push(format!("gpsfeed: gpsctl:baud rate = {b} is not a valid baud rate (4800, 9600, 19200, etc.); ignoring it"));
+            115200
+        } else if b == 0 { 115200 } else { b }
+    });
     let min_baud = cfg.int("gpsctl:autobaud minimum", 9600, 1, i32::MAX as i64, &mut warn) as u32;
     let max_baud = cfg.int("gpsctl:autobaud maximum", 921_600, 1, i32::MAX as i64, &mut warn) as u32;
-    let leap_enabled = cfg.bool("chrony:leap", true, &mut warn);
-    let source = cfg.get("chrony:source").unwrap_or("nmea").to_string();
+    let leap_enabled = cfg.bool("gpsfeed:leap", true, &mut warn);
+    let source = cfg.get("gpsfeed:source").unwrap_or("nmea").to_string();
     let use_ubx = if source.eq_ignore_ascii_case("ubx") {
         true
     } else {
         if !source.eq_ignore_ascii_case("nmea") {
-            warn.push(format!("gpsfeed: [chrony] source = \"{source}\" is not nmea or ubx; using nmea"));
+            warn.push(format!("gpsfeed: [gpsfeed] source = \"{source}\" is not nmea or ubx; using nmea"));
         }
         false
     };
@@ -143,7 +150,7 @@ fn run() -> i32 {
         if autobaud {
             match find_rate(&mut serial, cur_baud, min_baud, max_baud, verbose) {
                 Some(found) => {
-                    eprintln!("gpsfeed: receiver found at {found} baud{}", if found != baud { " (not the rate asked for with -B)" } else { "" });
+                    eprintln!("gpsfeed: receiver found at {found} baud{}", if found != baud { " (not the expected rate)" } else { "" });
                     cur_baud = found;
                 }
                 None => {
