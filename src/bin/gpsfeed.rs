@@ -1,0 +1,211 @@
+//! gpsfeed (PROTOTYPE): feeds chrony's SOCK refclock from the receiver's NMEA or UBX time messages, so gpsd is not
+//! needed.  The Rust twin of gpsfeed.c: `gpsfeed [-B baud] [-c conf] [-s socket] [-v] [-V] [-h]` (see `gpsfeed --help`).
+//!
+//! Configuration (gpsctl.conf; the file is /etc/gpsctl.conf, or $GPSCTL_CONF, or -c): `[gpsctl] port`, and
+//! `[chrony] socket`, `leap` (yes/no), `source` (nmea or ubx).  Run it as root: chrony's socket is root-only.
+use gpsctl_rs::config::Config;
+use gpsctl_rs::cli::version_text_for;
+use gpsctl_rs::gpsfeed::{parse_args, pvt_enable, rates_to_try, timels_poll, Arrival, Detector, Feed, Parsed, HELP};
+use gpsctl_rs::serial::{SttyPort, Transport};
+use std::os::unix::net::UnixDatagram;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn main() {
+    std::process::exit(run());
+}
+
+/// Listens at `baud` for up to `ms` and says whether a checksum-valid NMEA sentence or UBX frame came through.
+fn listen_at_rate(serial: &mut SttyPort, baud: u32, ms: u64) -> bool {
+    if serial.set_baud(baud).is_err() {
+        return false;
+    }
+    let mut det = Detector::new();
+    let end = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < end {
+        match serial.read_byte(Duration::from_millis(100)) {
+            Ok(Some(b)) => {
+                if det.byte(b) {
+                    return true;
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Tries `first`, then the standard rates from the top; the port is left at the rate that has valid data, or at the last
+/// one tried.  Nothing is sent while looking.
+fn find_rate(serial: &mut SttyPort, first: u32, min: u32, max: u32, verbose: u32) -> Option<u32> {
+    for b in rates_to_try(first, min, max) {
+        if verbose > 0 {
+            eprintln!("gpsfeed: listening at {b} baud");
+        }
+        if listen_at_rate(serial, b, 1500) {
+            return Some(b);
+        }
+    }
+    None
+}
+
+fn run() -> i32 {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let args = match parse_args(&argv) {
+        Parsed::Run(a) => a,
+        Parsed::Help => {
+            print!("{HELP}");
+            return 0;
+        }
+        Parsed::Version => {
+            print!("{}", version_text_for("gpsfeed"));
+            return 0;
+        }
+        Parsed::Usage(msg) => {
+            eprintln!("{msg}\ntry gpsfeed --help");
+            return 2;
+        }
+    };
+    let conf_file = args.conf.unwrap_or_else(|| std::env::var("GPSCTL_CONF").unwrap_or_else(|_| "/etc/gpsctl.conf".to_string()));
+    let sock_override = args.socket;
+    let baud: u32 = args.baud.unwrap_or(115200);
+    let verbose: u32 = args.verbose;
+    let autobaud = args.autobaud;
+
+    let text = match std::fs::read_to_string(&conf_file) {
+        Ok(t) => t,
+        Err(_) => {
+            eprintln!("gpsfeed: cannot read {conf_file}");
+            return 1;
+        }
+    };
+    let cfg = Config::parse_ini(&text);
+    let port = cfg.get("gpsctl:port").unwrap_or("/dev/serial0").to_string();
+    let sock_path = sock_override.unwrap_or_else(|| cfg.get("chrony:socket").unwrap_or("/var/run/chrony.clk.ttyAMA0.sock").to_string());
+    let mut warn = Vec::new();
+    let min_baud = cfg.int("gpsctl:autobaud minimum", 9600, 1, i32::MAX as i64, &mut warn) as u32;
+    let max_baud = cfg.int("gpsctl:autobaud maximum", 921_600, 1, i32::MAX as i64, &mut warn) as u32;
+    let leap_enabled = cfg.bool("chrony:leap", true, &mut warn);
+    let source = cfg.get("chrony:source").unwrap_or("nmea").to_string();
+    let use_ubx = if source.eq_ignore_ascii_case("ubx") {
+        true
+    } else {
+        if !source.eq_ignore_ascii_case("nmea") {
+            warn.push(format!("gpsfeed: [chrony] source = \"{source}\" is not nmea or ubx; using nmea"));
+        }
+        false
+    };
+    for w in &warn {
+        eprintln!("{w}");
+    }
+
+    let sock = match UnixDatagram::unbound() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("gpsfeed: socket: {e}");
+            return 1;
+        }
+    };
+    let path = sock_path.clone();
+    let mut feed = Feed::new(&sock_path, Box::new(move |s| sock.send_to(&s.encode(), &path).map(|_| ())));
+    feed.verbose = verbose;
+    feed.leap_enabled = leap_enabled;
+    feed.use_ubx = use_ubx;
+    feed.autobaud = autobaud;
+
+    eprintln!(
+        "gpsfeed: {port} at {baud} baud{} -> {sock_path}, leap info {}, time from {}",
+        if autobaud { " (searching if needed)" } else { "" },
+        if leap_enabled { "on" } else { "off" },
+        if use_ubx { "UBX-NAV-PVT" } else { "NMEA" }
+    );
+
+    let start = Instant::now();
+    let mono = || start.elapsed().as_secs_f64();
+    let mut cur_baud = baud; // the rate that worked last (a reopened port starts there)
+    let mut open_failed = false;
+    loop {
+        let mut serial = match SttyPort::open_shared(&port, cur_baud) {
+            Ok(p) => p,
+            Err(e) => {
+                if !open_failed {
+                    eprintln!("gpsfeed: cannot open {port} ({e}), retrying every 2 s");
+                }
+                open_failed = true;
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        if open_failed {
+            eprintln!("gpsfeed: {port} opened again");
+        }
+        open_failed = false;
+        if autobaud {
+            match find_rate(&mut serial, cur_baud, min_baud, max_baud, verbose) {
+                Some(found) => {
+                    eprintln!("gpsfeed: receiver found at {found} baud{}", if found != baud { " (not the rate asked for with -B)" } else { "" });
+                    cur_baud = found;
+                }
+                None => {
+                    eprintln!("gpsfeed: no receiver data found from {min_baud} to {max_baud} baud; staying at {cur_baud} baud");
+                    let _ = serial.set_baud(cur_baud);
+                }
+            }
+        }
+        feed.reset(mono());
+        feed.baud = cur_baud;
+        let mut next_poll = 0.0;
+        let mut next_sweep = 0.0;
+        loop {
+            if autobaud && feed.garbled(mono()) && mono() >= next_sweep {
+                eprintln!("gpsfeed: data at {cur_baud} baud is not valid NMEA or UBX; searching for the receiver's rate");
+                match find_rate(&mut serial, cur_baud, min_baud, max_baud, verbose) {
+                    Some(found) => {
+                        eprintln!("gpsfeed: receiver found at {found} baud");
+                        cur_baud = found;
+                        feed.reset(mono());
+                        feed.baud = cur_baud;
+                        next_poll = 0.0;
+                    }
+                    None => {
+                        eprintln!("gpsfeed: no receiver data found from {min_baud} to {max_baud} baud; staying at {cur_baud} baud, trying again in 60 s");
+                        let _ = serial.set_baud(cur_baud);
+                        next_sweep = mono() + 60.0;
+                    }
+                }
+            }
+            // requests are never sent while the data is garbled: at a wrong rate they only make frame errors
+            if mono() >= next_poll && !feed.garbled(mono()) {
+                let mut ok = true;
+                if leap_enabled {
+                    ok &= serial.write_all(&timels_poll()).is_ok();
+                }
+                if use_ubx {
+                    ok &= serial.write_all(&pvt_enable()).is_ok();
+                }
+                if !ok && verbose > 1 {
+                    eprintln!("gpsfeed: request write failed");
+                }
+                next_poll = mono() + 30.0;
+            }
+            feed.check_silence(mono());
+            for m in feed.messages.drain(..) {
+                eprintln!("{m}");
+            }
+            match serial.read_byte(Duration::from_millis(250)) {
+                Ok(Some(b)) => {
+                    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+                    let arrival = Arrival { sec: d.as_secs() as i64, usec: d.subsec_micros() as i64 };
+                    feed.byte(b, arrival, mono());
+                    for m in feed.messages.drain(..) {
+                        eprintln!("{m}");
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => break, // the port is gone
+            }
+        }
+        eprintln!("gpsfeed: lost {port}, reopening");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}

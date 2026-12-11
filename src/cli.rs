@@ -22,8 +22,13 @@ pub const VERSION: &str = "2.4.1";
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
 /// four lines, with its own compiler.
 pub fn version_text() -> String {
+    version_text_for(NAME)
+}
+
+/// The same four lines for another program of this package (gpsfeed): `<name> version ...`.
+pub fn version_text_for(name: &str) -> String {
     let endian = if cfg!(target_endian = "big") { "big-endian" } else { "little-endian" };
-    format!("{NAME} version {VERSION}\nbuilt {}\narchitecture {}, {}-bit, {endian}\ncompiler rustc {}\n",
+    format!("{name} version {VERSION}\nbuilt {}\narchitecture {}, {}-bit, {endian}\ncompiler rustc {}\n",
             env!("GPSCTL_BUILD_DATE"), std::env::consts::ARCH, usize::BITS, env!("GPSCTL_RUSTC"))
 }
 
