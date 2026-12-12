@@ -1,8 +1,8 @@
-<h1 align="center"><b>gpsctl-rs 2.4.1</b></h1>
+<h1 align="center"><b>gpsctl-rs 2.5.0</b></h1>
 
 A Rust port of [gpsctl](https://github.com/philrandal/gpsctl), a utility for configuring and querying u-blox GPS
 receivers from a Raspberry Pi (or any Linux host) over a serial port. It has the same options, configuration file,
-output, JSON and exit status as release 2.4.1 of the C program, and uses only the Rust standard library (no crates).
+output, JSON and exit status as release 2.5.0 of the C program, and uses only the Rust standard library (no crates).
 
 ## What is gpsctl?
 *gpsctl* is a utility for Raspberry Pi computers using a u-blox GPS board. The original author's rig was a
@@ -613,7 +613,7 @@ it matches ([gpsctl](https://github.com/philrandal/gpsctl)).
 
 `gpsctl -V` (or `--version`) also says when and for what the program was built, which helps when reporting a problem:
 
-    gpsctl version 2.4.1
+    gpsctl version 2.5.0
     built 2026-11-30 12:41:07 UTC
     architecture aarch64, 64-bit, little-endian
     compiler rustc 1.88.0
