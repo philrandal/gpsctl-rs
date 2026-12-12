@@ -1,4 +1,4 @@
-Unreleased - Phil Randal and Claude
+2026-12-12 - Phil Randal and Claude - Release 2.5.0
     gpsfeed (prototype): the Rust twin of the C program of the same name (src/gpsfeed.rs, src/bin/gpsfeed.rs; build.sh builds
         it too).  It feeds chrony's SOCK refclock from NMEA (ZDA, or RMC when ZDA is missing) or, with [gpsfeed] source = ubx,
         from UBX-NAV-PVT, with the leap indicator from UBX-NAV-TIMELS, port reopening, a 10 s "no sample" warning, and the same
