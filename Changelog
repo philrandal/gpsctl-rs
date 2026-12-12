@@ -15,6 +15,8 @@
         and passes FEED_PARAMS with $, not ${} (which would reach gpsfeed as one argument).
         The 10 s "no sample" message now says RMC is what is needed (it used to ask for RMC and ZDA; ZDA is optional).
         gpsfeed says once per run, "no ZDA is arriving; taking the time from RMC", when it first uses the RMC fallback.
+        The -B help text and README now say when -B changes the receiver: on every run, before the other options, starting from the
+        rate -b gives or -a finds, with nothing sent if it is already there, and not saved in the receiver without --save_config.
     No code change.  The etc/ files are the C program's, byte for byte: ntp-hw-tune.service also keeps the Raspberry Pi 5's
         RP1 PCIe link out of its L1 low-power state (about 8.5 us to about 3.0 to 3.2 us of PPS timestamp delay on the
         author's board, measured with ppsbias).  The README matches the C program's: EEE on a Pi 5 is turned off with
