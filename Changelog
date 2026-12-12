@@ -13,6 +13,8 @@ Unreleased - Phil Randal and Claude
         etc/default/gpsctl is now all commented-out examples (the units carry the defaults, so it no longer repeats them).  The gpsfeed
         settings are read from a [gpsfeed] section (socket, source, leap), not [chrony]; gpsfeed.service logs "gpsfeed -V" at start
         and passes FEED_PARAMS with $, not ${} (which would reach gpsfeed as one argument).
+        The 10 s "no sample" message now says RMC is what is needed (it used to ask for RMC and ZDA; ZDA is optional).
+        gpsfeed says once per run, "no ZDA is arriving; taking the time from RMC", when it first uses the RMC fallback.
     No code change.  The etc/ files are the C program's, byte for byte: ntp-hw-tune.service also keeps the Raspberry Pi 5's
         RP1 PCIe link out of its L1 low-power state (about 8.5 us to about 3.0 to 3.2 us of PPS timestamp delay on the
         author's board, measured with ppsbias).  The README matches the C program's: EEE on a Pi 5 is turned off with
