@@ -408,6 +408,7 @@ pub struct Feed {
     overflow: bool,
     last_good: f64, // monotonic seconds of the last RMC with status A
     last_zda: f64,  // monotonic seconds of the last ZDA used (or of opening the port)
+    rmc_noted: bool, // "taking the time from RMC" has been said (once per run, not per port open)
     send_failing: bool,
     last_sample: f64,    // monotonic seconds of the last sample sent (or of opening the port)
     silent_warned: bool, // "no sample for 10 s" has been said
@@ -439,6 +440,7 @@ impl Feed {
             overflow: false,
             last_good: -1e9,
             last_zda: 0.0,
+            rmc_noted: false,
             send_failing: false,
             last_sample: 0.0,
             silent_warned: false,
@@ -549,6 +551,10 @@ impl Feed {
             if let (Some(hh), Some(mm), Some(ss), Some(d), Some(mo), Some(y)) =
                 (Self::two(f[1], 0), Self::two(f[1], 2), Self::two(f[1], 4), Self::two(f[9], 0), Self::two(f[9], 2), Self::two(f[9], 4))
             {
+                if !self.rmc_noted {
+                    self.rmc_noted = true;
+                    self.say("gpsfeed: no ZDA is arriving; taking the time from RMC".to_string());
+                }
                 self.emit(2000 + y, mo, d, hh, mm, ss, Self::frac_of(f[1]), true, arrival, "RMC", now);
             }
             return;
@@ -614,7 +620,7 @@ impl Feed {
         if self.use_ubx {
             self.say("gpsfeed: no sample sent for 10 s: no UBX-NAV-PVT with a valid fix is arriving".to_string());
         } else {
-            self.say("gpsfeed: no sample sent for 10 s: no ZDA (or RMC) with a valid fix is arriving; enable NMEA RMC and ZDA in gpsctl.conf, or set [gpsfeed] source = ubx".to_string());
+            self.say("gpsfeed: no sample sent for 10 s: no RMC with a valid fix is arriving; enable NMEA RMC (ZDA is optional) in gpsctl.conf, or set [gpsfeed] source = ubx".to_string());
         }
     }
 
@@ -796,6 +802,8 @@ mod tests {
         // reset() at t = 0: RMC at 0.5, 1.5, 2.5 are within 3 s; 3.5, 4.5, 5.5 produce samples
         assert_eq!(got.borrow().len(), 3);
         assert!((got.borrow()[0].offset + 0.04).abs() < 1e-6);
+        // said once, when the fallback was first used
+        assert_eq!(f.messages, vec!["gpsfeed: no ZDA is arriving; taking the time from RMC".to_string()]);
     }
 
     #[test]
@@ -948,7 +956,7 @@ mod tests {
         f.check_silence(10.5);
         f.check_silence(20.0);
         assert_eq!(f.messages.len(), 1);
-        assert!(f.messages[0].starts_with("gpsfeed: no sample sent for 10 s: no ZDA (or RMC)"));
+        assert!(f.messages[0].starts_with("gpsfeed: no sample sent for 10 s: no RMC with a valid fix"));
         run(&mut f, &rmc_k(0), at(T0, 40_000), 21.0);
         run(&mut f, &zda_k(0), at(T0, 41_000), 21.0);
         assert!(!got.borrow().is_empty()); // (the RMC itself already counts: no ZDA for over 3 s)
@@ -1071,7 +1079,7 @@ mod tests {
         // valid data ends it
         run(&mut f, &rmc_k(0), at(T0, 0), 12.5);
         assert!(!f.garbled(20.0)); // 7.5 s since the last valid message
-        assert_eq!(f.messages.last().unwrap(), "gpsfeed: valid data again at 115200 baud");
+        assert!(f.messages.iter().any(|m| m == "gpsfeed: valid data again at 115200 baud"));
         let (mut a, _) = feed_with(0);
         a.autobaud = true;
         run(&mut a, &[0x55, 0x80], at(T0, 0), 1.0);
