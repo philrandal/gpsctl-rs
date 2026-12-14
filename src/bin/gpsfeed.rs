@@ -6,12 +6,41 @@
 use gpsctl_rs::config::Config;
 use gpsctl_rs::cli::version_text_for;
 use gpsctl_rs::gpsfeed::{parse_args, pvt_enable, rates_to_try, timels_poll, Arrival, Detector, Feed, Parsed, HELP};
+use gpsctl_rs::queryport::QueryPort;
 use gpsctl_rs::serial::{SttyPort, Transport};
 use std::os::unix::net::UnixDatagram;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn main() {
     std::process::exit(run());
+}
+
+/// Set by SIGTERM or SIGINT: `run` then returns instead of the process dying, so that the query port's link is removed.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_sig: i32) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+fn catch_signals() {
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    unsafe {
+        signal(2, on_signal as *const () as usize); // SIGINT
+        signal(15, on_signal as *const () as usize); // SIGTERM
+    }
+}
+
+/// Sleeps `secs`, in 100 ms steps so that a signal ends it promptly.
+fn pause_s(secs: f64) {
+    for _ in 0..(secs * 10.0) as u32 {
+        if STOP.load(Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Listens at `baud` for up to `ms` and says whether a checksum-valid NMEA sentence or UBX frame came through.
@@ -68,6 +97,7 @@ fn run() -> i32 {
     };
     let conf_file = args.conf.unwrap_or_else(|| std::env::var("GPSCTL_CONF").unwrap_or_else(|_| "/etc/gpsctl.conf".to_string()));
     let sock_override = args.socket;
+    let query_override = args.query;
     let verbose: u32 = args.verbose;
     let autobaud = args.autobaud;
 
@@ -106,6 +136,25 @@ fn run() -> i32 {
         eprintln!("{w}");
     }
 
+    // the query port: -q, else [gpsfeed] query port (empty or missing: none)
+    let query_path = query_override.or_else(|| cfg.get("gpsfeed:query port").filter(|p| !p.is_empty()).map(|p| p.to_string()));
+    let mut query = match &query_path {
+        Some(p) => match QueryPort::open(p, &port, cfg.get("gpsfeed:query group")) {
+            Ok((q, warning)) => {
+                if let Some(w) = warning {
+                    eprintln!("{w}");
+                }
+                eprintln!("gpsfeed: query port {p} (for gpsctl -p {p} -Q ...)");
+                Some(q)
+            }
+            Err(e) => {
+                eprintln!("gpsfeed: cannot make the query port {p} ({e}); continuing without it");
+                None
+            }
+        },
+        None => None,
+    };
+
     let sock = match UnixDatagram::unbound() {
         Ok(s) => s,
         Err(e) => {
@@ -127,11 +176,12 @@ fn run() -> i32 {
         if use_ubx { "UBX-NAV-PVT" } else { "NMEA" }
     );
 
+    catch_signals();
     let start = Instant::now();
     let mono = || start.elapsed().as_secs_f64();
     let mut cur_baud = baud; // the rate that worked last (a reopened port starts there)
     let mut open_failed = false;
-    loop {
+    while !STOP.load(Ordering::SeqCst) {
         let mut serial = match SttyPort::open_shared(&port, cur_baud) {
             Ok(p) => p,
             Err(e) => {
@@ -139,7 +189,7 @@ fn run() -> i32 {
                     eprintln!("gpsfeed: cannot open {port} ({e}), retrying every 2 s");
                 }
                 open_failed = true;
-                std::thread::sleep(Duration::from_secs(2));
+                pause_s(2.0);
                 continue;
             }
         };
@@ -147,6 +197,7 @@ fn run() -> i32 {
             eprintln!("gpsfeed: {port} opened again");
         }
         open_failed = false;
+        serial.set_exclusive();
         if autobaud {
             match find_rate(&mut serial, cur_baud, min_baud, max_baud, verbose) {
                 Some(found) => {
@@ -163,7 +214,7 @@ fn run() -> i32 {
         feed.baud = cur_baud;
         let mut next_poll = 0.0;
         let mut next_sweep = 0.0;
-        loop {
+        while !STOP.load(Ordering::SeqCst) {
             if autobaud && feed.garbled(mono()) && mono() >= next_sweep {
                 eprintln!("gpsfeed: data at {cur_baud} baud is not valid NMEA or UBX; searching for the receiver's rate");
                 match find_rate(&mut serial, cur_baud, min_baud, max_baud, verbose) {
@@ -199,8 +250,17 @@ fn run() -> i32 {
             for m in feed.messages.drain(..) {
                 eprintln!("{m}");
             }
-            match serial.read_byte(Duration::from_millis(250)) {
+            // a client of the query port: permitted polls go to the receiver (and only while its data is valid)
+            if let Some(q) = query.as_mut() {
+                let ok = !feed.garbled(mono());
+                q.service(ok, verbose, &mut |bytes| serial.write_all(bytes));
+            }
+            // (with a query port the read waits a shorter time, so that a client's poll is not kept waiting)
+            match serial.read_byte(Duration::from_millis(if query.is_some() { 20 } else { 250 })) {
                 Ok(Some(b)) => {
+                    if let Some(q) = query.as_mut() {
+                        q.to_client(&[b]);
+                    }
                     let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
                     let arrival = Arrival { sec: d.as_secs() as i64, usec: d.subsec_micros() as i64 };
                     feed.byte(b, arrival, mono());
@@ -212,7 +272,11 @@ fn run() -> i32 {
                 Err(_) => break, // the port is gone
             }
         }
+        if STOP.load(Ordering::SeqCst) {
+            break;
+        }
         eprintln!("gpsfeed: lost {port}, reopening");
-        std::thread::sleep(Duration::from_secs(1));
+        pause_s(1.0);
     }
+    0
 }

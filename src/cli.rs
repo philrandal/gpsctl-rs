@@ -38,6 +38,19 @@ fn one(msg: impl Into<String>) -> Chain { vec![msg.into()] }
 
 /// The library's errors are "wrapper: cause" strings; as a chain, so verbosity 1 can show just the root cause.
 fn split_chain(msg: &str) -> Chain {
+    // gpsfeed's explanation of a refused command ("received NAK (gpsfeed query port: only polls are allowed ...)") has a ": "
+    // of its own and belongs to the NAK link: split what comes before it, then put it back
+    if let Some(i) = msg.find(" (gpsfeed ") {
+        let mut chain = split_chain_plain(&msg[..i]);
+        if let Some(last) = chain.last_mut() {
+            last.push_str(&msg[i..]);
+        }
+        return chain;
+    }
+    split_chain_plain(msg)
+}
+
+fn split_chain_plain(msg: &str) -> Chain {
     // The library words a poll that gets no answer its own way ("CFG-PRT poll: timed out waiting for a UBX message");
     // C's pollUbx() says "Problem receiving poll response" caused by "timed out while waiting to receive UBX message".
     // Only that common case is translated, so the verbose output matches; other library errors keep their own words.
@@ -104,7 +117,7 @@ const DEFS: [Def; 24] = [
     def(Id::Help, 1, "help", '?', Arg::None, "", "display this help message"),
     def(Id::Verbose, 2, "verbose", 'v', Arg::None, "", "get verbose messages"),
     def(Id::Quiet, 1, "quiet", 'q', Arg::None, "", "suppress normal output"),
-    def(Id::Port, 1, "port", 'p', Arg::Required, "device", "specify the port device (default is '/dev/serial0')"),
+    def(Id::Port, 1, "port", 'p', Arg::Required, "device", "specify the port device (default is '/dev/serial0', or [gpsctl] port in gpsctl.conf); while gpsfeed is running, its query port ([gpsfeed] query port) is used instead, for -Q and --check_timing only, unless -p is given"),
     def(Id::Json, 3, "json", 'j', Arg::None, "", "select JSON query output"),
     def(Id::SharedPort, 1, "shared_port", '\0', Arg::None, "", "allow use of a serial port that another process has open"),
     def(Id::Autobaud, 1, "autobaud", 'a', Arg::Optional, "method", "infer baud rate using ascii, nmea, ubx data (default is ubx)"),
@@ -115,7 +128,7 @@ const DEFS: [Def; 24] = [
     def(Id::FactoryReset, 1, "factory_reset", '\0', Arg::Required, "yes", "restore the GPS to its factory defaults, erasing its saved configuration; the GPS goes back to 9600 baud"),
     def(Id::NewBaud, 1, "newbaud", 'B', Arg::Required, "baud rate", "change the U-Blox and host baud rates to the specified standard rate, from the rate given by -b or found by -a (with -a, that rate is also tried first); overrides \"baud rate\" in gpsctl.conf, which only --configure_for_timing applies"),
     def(Id::Nmea, 1, "nmea", 'n', Arg::Required, "yes/no", "configure whether the GPS sends NMEA data to the serial port (see \"Yes or no values\" below)"),
-    def(Id::Query, 1, "query", 'Q', Arg::Required, "query type", "query the GPS for info (see \"Query types\" below)"),
+    def(Id::Query, 1, "query", 'Q', Arg::Required, "query type", "query the GPS for info (see \"Query types\" below); while gpsfeed is running this goes through its query port"),
     def(Id::Galileo, 1, "galileo", '\0', Arg::None, "", "configure the GPS for Galileo Satellites"),
     def(Id::Satellites, 1, "satellites", '\0', Arg::None, "", "configure the GPS Satellites only"),
     def(Id::Timing, 1, "configure_for_timing", '\0', Arg::None, "", "configure the GPS for maximum timing precision"),
@@ -965,6 +978,71 @@ pub fn run(args: &[String]) -> i32 {
     status
 }
 
+/// A running gpsfeed owns the receiver's port, so anything that touches the port would fight it for the bytes (and could
+/// confuse it).  gpsfeed can offer a query port instead ([gpsfeed] query port in gpsctl.conf: a pseudo-terminal that passes
+/// only read-only UBX polls to the receiver).  When no port was named with -p and that port is there and usable, gpsctl
+/// uses it and nothing else: -Q and --check_timing go through it, the baud options (-a -b -B -M -X -s) are ignored with a
+/// warning, and every action that changes the receiver or reads its stream is refused, naming the way out (stop gpsfeed,
+/// or give -p).  An explicit -p goes to that port as always, and so does ublox-init at boot, before gpsfeed starts and
+/// before its port exists.  A stale link left by a crashed gpsfeed is not usable (the pty is gone), and an open that fails
+/// later falls back to the receiver's own port (see `process`).  The checks make sure that what the link points at is a pty
+/// made by root, not some other device.
+fn feed_port(s: &Session, present: &dyn Fn(Id) -> bool) -> Result<Option<String>, Chain> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    extern "C" {
+        fn access(path: *const std::os::raw::c_char, mode: i32) -> i32;
+    }
+    if present(Id::Port) {
+        return Ok(None);
+    }
+    let Some(path) = s.cfg.get("gpsfeed:query port").filter(|p| !p.is_empty()).map(|p| p.to_string()) else { return Ok(None) };
+    let Ok(real) = std::fs::canonicalize(&path) else { return Ok(None) };
+    let Ok(meta) = std::fs::metadata(&real) else { return Ok(None) };
+    if !(real.starts_with("/dev/pts/") && meta.file_type().is_char_device() && meta.uid() == 0) {
+        return Ok(None);
+    }
+    if let Ok(c) = std::ffi::CString::new(path.as_bytes()) {
+        // R_OK | W_OK
+        if unsafe { access(c.as_ptr(), 4 | 2) } != 0 {
+            let e = std::io::Error::last_os_error();
+            eprintln!("Note: gpsfeed's query port \"{path}\" could not be used ({}); using the receiver's own port", errno_text(&e));
+            return Ok(None);
+        }
+    }
+
+    // the query port is usable: see what was asked for...
+    let query = present(Id::Query) || present(Id::CheckTiming);
+    let refused = |what: &str| constraint_error(&format!(
+        "gpsfeed is running and owns the receiver's port, so {what} is not possible (only -Q and --check_timing are, \
+         through its query port); stop gpsfeed first (sudo systemctl stop gpsfeed), or give -p with the receiver's own port"));
+    const SHORT: [(Id, &str); 2] = [(Id::Echo, "-e"), (Id::Nmea, "-n")];
+    const LONG: [(Id, &str); 6] = [(Id::Save, "--save_config"), (Id::Reset, "--reset"), (Id::FactoryReset, "--factory_reset"),
+        (Id::Timing, "--configure_for_timing"), (Id::Galileo, "--galileo"), (Id::Satellites, "--satellites")];
+    for (id, name) in SHORT.iter().chain(LONG.iter()) {
+        if present(*id) {
+            return Err(refused(name));
+        }
+    }
+    const BAUD: [(Id, &str); 6] = [(Id::Autobaud, "-a"), (Id::Baud, "-b"), (Id::NewBaud, "-B"), (Id::MinBaud, "-M"),
+        (Id::MaxBaud, "-X"), (Id::Sync, "-s")];
+    if !query {
+        // nothing to ask the query port, so a baud option on its own has nothing left to do: say so, rather than
+        // silently going to the receiver's own port...
+        for (id, name) in BAUD.iter() {
+            if present(*id) {
+                return Err(refused(name));
+            }
+        }
+        return Ok(None);
+    }
+    for (id, name) in BAUD.iter() {
+        if present(*id) {
+            eprintln!("Warning: {name} is ignored, as gpsfeed's query port is used (the receiver's port is gpsfeed's)");
+        }
+    }
+    Ok(Some(path))
+}
+
 fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
     let (recs, first_unused) = parse_args(args)?;
     let present = |id: Id| recs.iter().any(|r| DEFS[r.def].id == id);
@@ -1051,6 +1129,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
     if let Some(extra) = first_unused {
         return Err(constraint_error(&format!("unexpected command-line argument \"{extra}\"")));
     }
+    let feed = feed_port(s, &present)?;
     for (di, d) in DEFS.iter().enumerate() {
         if !recs.iter().any(|r| r.def == di) { continue; }
         let bad = match d.id {
@@ -1073,7 +1152,26 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
             s.cd.max_baud, if present(Id::MaxBaud) { "-X, --maxbaud" } else { "gpsctl.conf or the default" })));
     }
 
-    // setup: find the port and open it
+    // setup: find the port and open it.  gpsfeed's query port, if one was chosen: when it cannot be opened (nobody home, or
+    // no permission) fall back to the receiver's own port, and say so on stderr so that -j output stays clean
+    let mut opened = false;
+    let mut feed_used = false;
+    if s.cd.port.is_none() {
+        if let Some(p) = feed {
+            s.cd.port = Some(p.clone());
+            match open_port(s) {
+                Ok(()) => {
+                    opened = true;
+                    feed_used = true;
+                    if v2!(s) { println!("Using gpsfeed's query port (-p {p} to use the receiver's own port)"); }
+                }
+                Err(e) => {
+                    eprintln!("Note: gpsfeed's query port \"{p}\" could not be used ({e}); using the receiver's own port");
+                    s.cd.port = None;
+                }
+            }
+        }
+    }
     if s.cd.port.is_none() {
         let p = s.cfg.get("gpsctl:port").unwrap_or("/dev/serial0").to_string();
         if device_is_terminal(&p).is_err() {
@@ -1081,8 +1179,10 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
         }
         s.cd.port = Some(p);
     }
-    if let Err(e) = open_port(s) {
-        die(&e);
+    if !opened {
+        if let Err(e) = open_port(s) {
+            die(&e);
+        }
     }
 
     // the actions, in definition order, each with one retry after the port has been reopened
@@ -1091,6 +1191,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
             let run_action = |s: &mut Session| -> Result<(), Chain> {
                 match d.id {
                     Id::Quiet => { s.cd.verbosity = 0; Ok(()) }
+                    Id::Autobaud | Id::Baud | Id::NewBaud | Id::Sync if feed_used => Ok(()),   // gpsfeed's port: no baud rate
                     Id::Autobaud => action_autobaud(s),
                     Id::Baud => action_baud(s),
                     Id::Sync => action_sync(s),

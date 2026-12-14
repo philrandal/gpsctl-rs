@@ -166,7 +166,7 @@ impl UbxParser {
     }
 }
 
-fn frame(cls: u8, id: u8, body: &[u8]) -> Vec<u8> {
+pub fn frame(cls: u8, id: u8, body: &[u8]) -> Vec<u8> {
     let mut f = vec![0xB5, 0x62, cls, id, (body.len() & 0xFF) as u8, (body.len() >> 8) as u8];
     f.extend_from_slice(body);
     let (a, b) = crate::fletcher(&f[2..]);
@@ -218,6 +218,7 @@ pub struct Args {
     pub baud: Option<u32>,
     pub conf: Option<String>,
     pub socket: Option<String>,
+    pub query: Option<String>,
     pub verbose: u32,
     pub autobaud: bool,
 }
@@ -232,22 +233,26 @@ usage: gpsfeed [options]
   -B, --baud=RATE      serial rate of the receiver (default: \"baud rate\" in
                        gpsctl.conf, else 115200); with -a, the first rate tried
   -c, --config=FILE    configuration file (default $GPSCTL_CONF, else /etc/gpsctl.conf)
+  -q, --query-port=PATH  make a pseudo-terminal, with a symlink at PATH, that gpsctl can use as its port to query the
+                       receiver while gpsfeed runs: gpsctl -p PATH -Q fix.  Only UBX polls (read-only requests) get
+                       through; anything else is refused.  Or [gpsfeed] query port in the configuration.  Its group is the
+                       receiver port's, or [gpsfeed] query group; mode 0660
   -s, --socket=PATH    chrony's SOCK refclock socket (default: [gpsfeed] socket in the
                        configuration, else /var/run/chrony.clk.ttyAMA0.sock)
   -v, --verbose        show each sample; given twice, also the leap data and bad checksums
   -V, --version        print the version and exit
   -h, --help           print this help and exit
 
-The configuration file is gpsctl's: [gpsctl] port, and [gpsfeed] socket, source (nmea or ubx)
-and leap (yes or no).  Run it as root; chrony's socket is root-only.  Use it instead of gpsd,
+The configuration file is gpsctl's: [gpsctl] port, and [gpsfeed] socket, source (nmea or ubx),
+leap (yes or no), query port and query group.  Run it as root; chrony's socket is root-only.  Use it instead of gpsd,
 not with it: they would both want the port.
 ";
 
 /// getopt_long() in miniature: `-B 115200`, `-B115200`, `--baud 115200`, `--baud=115200`, clustered `-vv`, unique prefixes
 /// of the long names, and `--` to end the options.  Like getopt, the first `-h`, `-V` or bad option ends the parse.
 pub fn parse_args(args: &[String]) -> Parsed {
-    const LONG: [(&str, char, bool); 7] =
-        [("autobaud", 'a', false), ("baud", 'B', true), ("config", 'c', true), ("socket", 's', true), ("verbose", 'v', false), ("version", 'V', false), ("help", 'h', false)];
+    const LONG: [(&str, char, bool); 8] =
+        [("autobaud", 'a', false), ("baud", 'B', true), ("config", 'c', true), ("query-port", 'q', true), ("socket", 's', true), ("verbose", 'v', false), ("version", 'V', false), ("help", 'h', false)];
     let mut out = Args::default();
     let mut it = args.iter();
     // apply one option; None = carry on, Some = stop with this result
@@ -258,6 +263,7 @@ pub fn parse_args(args: &[String]) -> Parsed {
                 None => return Some(Parsed::Usage(format!("gpsfeed: \"{}\" is not a baud rate", value.unwrap_or_default()))),
             },
             'c' => out.conf = value,
+            'q' => out.query = value,
             's' => out.socket = value,
             'a' => out.autobaud = true,
             'v' => out.verbose += 1,
@@ -995,8 +1001,18 @@ mod tests {
     }
 
     #[test]
+    fn the_query_port_option_has_short_long_and_prefix_spellings() {
+        let want = |p: &str| Parsed::Run(Args { query: Some(p.into()), ..Args::default() });
+        assert_eq!(args(&["-q", "/run/f.tty"]), want("/run/f.tty"));
+        assert_eq!(args(&["-q/run/f.tty"]), want("/run/f.tty"));
+        assert_eq!(args(&["--query-port=/run/f.tty"]), want("/run/f.tty"));
+        assert_eq!(args(&["--query", "/run/f.tty"]), want("/run/f.tty"));
+        assert!(matches!(args(&["-q"]), Parsed::Usage(_)));
+    }
+
+    #[test]
     fn the_command_line_accepts_the_getopt_spellings() {
-        let want = Parsed::Run(Args { baud: Some(57600), conf: Some("/x.conf".into()), socket: Some("/s".into()), verbose: 2, autobaud: false });
+        let want = Parsed::Run(Args { baud: Some(57600), conf: Some("/x.conf".into()), socket: Some("/s".into()), query: None, verbose: 2, autobaud: false });
         assert_eq!(args(&["-B", "57600", "-c", "/x.conf", "-s", "/s", "-v", "-v"]), want);
         assert_eq!(args(&["-B57600", "-c/x.conf", "-s/s", "-vv"]), want);
         assert_eq!(args(&["--baud=57600", "--config", "/x.conf", "--socket=/s", "--verbose", "-v"]), want);

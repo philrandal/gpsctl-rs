@@ -22,6 +22,8 @@ pub enum UbxError {
     Timeout,
     /// Receiver answered a poll with ACK-NAK.
     Nak,
+    /// ACK-NAK from gpsfeed's query port, with its explanation (sent just before as a UBX-INF-NOTICE).
+    NakNote(String),
     /// Time ran out after only unrelated messages were seen: the last one's class and id.
     Unexpected(u8, u8),
     Io(String),
@@ -32,6 +34,7 @@ impl std::fmt::Display for UbxError {
         match self {
             UbxError::Timeout => write!(f, "timed out waiting for a UBX message"),
             UbxError::Nak => write!(f, "received NAK"),
+            UbxError::NakNote(n) => write!(f, "received NAK ({n})"),
             UbxError::Unexpected(c, i) => write!(f, "received unexpected message type (0x{c:02x}-0x{i:02x}) in response to UBX poll"),
             UbxError::Io(e) => write!(f, "{e}"),
         }
@@ -41,11 +44,18 @@ impl std::fmt::Display for UbxError {
 pub struct Ubx<T: Transport> {
     pub t: T,
     buf: Vec<u8>,
+    /// gpsfeed's query port says why it refuses a command in a UBX-INF-NOTICE sent just before the NAK.  Only text that
+    /// starts with "gpsfeed" is kept (a real receiver's own INF messages say other things and are none of a NAK's
+    /// business); it is added to the NAK's error.
+    feed_note: Option<String>,
 }
+
+/// How long to listen, after a command a receiver never acknowledges (a reset), for a NAK (REFUSAL_WAIT_MS in the C code).
+pub const REFUSAL_WAIT_MS: u64 = 200;
 
 impl<T: Transport> Ubx<T> {
     pub fn new(t: T) -> Ubx<T> {
-        Ubx { t, buf: Vec::new() }
+        Ubx { t, buf: Vec::new(), feed_note: None }
     }
 
     pub fn flush_rx(&mut self) -> Result<(), String> {
@@ -87,6 +97,9 @@ impl<T: Transport> Ubx<T> {
         loop {
             if let Some(f) = extract_frame(&mut self.buf) {
                 let (c, i, b) = parse_frame(&f).map_err(|e| UbxError::Io(format!("{e:?}")))?;
+                if c == 0x04 && b.len() >= 7 && b.len() < 100 && b.starts_with(b"gpsfeed") && b.iter().all(|&x| (0x20..=0x7e).contains(&x)) {
+                    self.feed_note = Some(String::from_utf8_lossy(b).to_string());
+                }
                 return Ok((c, i, b.to_vec()));
             }
             let used = self.t.now().saturating_sub(start);
@@ -118,7 +131,38 @@ impl<T: Transport> Ubx<T> {
             if c != ACK || b.len() < 2 || b[0] != class || b[1] != id {
                 continue;
             }
-            return if i == ACK_ACK { Ok(()) } else { Err(UbxError::Nak) };
+            return if i == ACK_ACK { Ok(()) } else { Err(self.nak()) };
+        }
+    }
+
+    /// The error for a NAK, with gpsfeed's explanation if one came with it.
+    fn nak(&mut self) -> UbxError {
+        match self.feed_note.take() {
+            Some(n) => UbxError::NakNote(n),
+            None => UbxError::Nak,
+        }
+    }
+
+    /// For a command that a receiver never acknowledges (a reset): send it, then listen for a moment for a NAK.  A real
+    /// receiver that takes the command says nothing (it is restarting) and the wait ends quietly; gpsfeed's query port
+    /// refuses anything but a poll with a NAK, and without this the caller would report success for a command that never
+    /// reached the receiver.  Errors while listening are ignored: a receiver that is already restarting may not read cleanly.
+    pub fn send_unacked(&mut self, class: u8, id: u8, body: &[u8]) -> Result<(), UbxError> {
+        self.send(class, id, body)?;
+        let start = self.t.now();
+        let total = Duration::from_millis(REFUSAL_WAIT_MS);
+        loop {
+            let used = self.t.now().saturating_sub(start);
+            if used >= total {
+                return Ok(());
+            }
+            match self.receive(total - used) {
+                Ok((c, i, b)) if c == ACK && b.len() >= 2 && b[0] == class && b[1] == id => {
+                    return if i == ACK_NAK { Err(self.nak()) } else { Ok(()) };
+                }
+                Ok(_) => {}
+                Err(_) => return Ok(()),
+            }
         }
     }
 
@@ -149,7 +193,7 @@ impl<T: Transport> Ubx<T> {
                 break b;
             }
             if (c, i) == (ACK, ACK_NAK) {
-                return Err(UbxError::Nak);
+                return Err(self.nak());
             }
             if (c, i) == (ACK, ACK_ACK) {
                 got_ack = true;
@@ -197,11 +241,39 @@ mod tests {
         match r {
             Ok(b) if b.is_empty() => "ok".into(),
             Ok(b) => format!("ok {}", b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ")),
-            Err(UbxError::Nak) => "nak".into(),
+            Err(UbxError::Nak) | Err(UbxError::NakNote(_)) => "nak".into(),
             Err(UbxError::Unexpected(c, i)) => format!("unexpected {c:02X}-{i:02X}"),
             Err(UbxError::Timeout) => "timeout".into(),
             Err(UbxError::Io(e)) => format!("io {e}"),
         }
+    }
+
+    #[test]
+    fn a_command_gpsfeed_refused_reports_its_reason() {
+        let note = "gpsfeed query port: only polls are allowed (refused 06-04)";
+        let mut stream = frame(0x04, 0x02, note.as_bytes());
+        stream.extend(frame(0x05, 0x00, &[0x06, 0x04]));
+        let mut u = Ubx::new(Sim::stream_after_write(stream));
+        assert_eq!(u.send_unacked(0x06, 0x04, &[0, 0, 0, 0]), Err(UbxError::NakNote(note.to_string())));
+        assert_eq!(UbxError::NakNote(note.to_string()).to_string(), format!("received NAK ({note})"));
+    }
+
+    #[test]
+    fn a_receivers_own_info_text_is_not_added_to_a_nak() {
+        let mut stream = frame(0x04, 0x02, b"ANTSTATUS=OK");
+        stream.extend(frame(0x05, 0x00, &[0x06, 0x09]));
+        let mut u = Ubx::new(Sim::stream_after_write(stream));
+        assert_eq!(u.send_unacked(0x06, 0x09, &[0; 13]), Err(UbxError::Nak));
+    }
+
+    #[test]
+    fn a_reset_nobody_answers_succeeds_after_the_short_wait() {
+        let mut u = Ubx::new(Sim::stream_after_write(Vec::new()));
+        assert_eq!(u.send_unacked(0x06, 0x04, &[0xFF, 0xFF, 0, 0]), Ok(()));
+        assert!(u.t.clock >= Duration::from_millis(REFUSAL_WAIT_MS));
+        // an ACK-ACK for the command (some receivers do answer) ends the wait at once, quietly
+        let mut u = Ubx::new(Sim::stream_after_write(frame(0x05, 0x01, &[0x06, 0x09])));
+        assert_eq!(u.send_unacked(0x06, 0x09, &[0; 13]), Ok(()));
     }
 
     #[test]

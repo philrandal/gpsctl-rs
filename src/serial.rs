@@ -272,6 +272,19 @@ impl SttyPort {
     }
 }
 
+impl SttyPort {
+    /// Makes the open exclusive (TIOCEXCL): a later open by anyone but root fails with "Device or resource busy", as it
+    /// does for gpsd.  Root is still caught by gpsctl's own look at which processes have the port open.  gpsfeed uses it.
+    pub fn set_exclusive(&self) {
+        extern "C" {
+            fn ioctl(fd: i32, request: u64, ...) -> i32;
+        }
+        unsafe {
+            ioctl(self.file.as_raw_fd(), 0x540C);
+        }
+    }
+}
+
 impl Transport for SttyPort {
     fn now(&self) -> Duration {
         self.start.elapsed()
