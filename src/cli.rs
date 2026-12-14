@@ -117,7 +117,7 @@ const DEFS: [Def; 23] = [
     def(Id::Help, 1, "help", '?', Arg::None, "", "display this help message"),
     def(Id::Verbose, 2, "verbose", 'v', Arg::None, "", "get verbose messages"),
     def(Id::Quiet, 1, "quiet", 'q', Arg::None, "", "suppress normal output"),
-    def(Id::Port, 1, "port", 'p', Arg::Required, "device", "specify the port device (default is '/dev/serial0', or [gpsctl] port in gpsctl.conf); while gpsfeed is running, its query port ([gpsfeed] query port) is used instead, for -Q and --check_timing only, unless -p is given"),
+    def(Id::Port, 1, "port", 'p', Arg::Required, "device", "specify the port device (default is '/dev/serial0', or [gpsctl] port in gpsctl.conf); while gpsfeed is running, its query port ([gpsfeed] query port) is used instead, for -Q, -e and --check_timing only, unless -p is given"),
     def(Id::Json, 3, "json", 'j', Arg::None, "", "select JSON query output"),
     def(Id::SharedPort, 1, "shared_port", '\0', Arg::None, "", "allow use of a serial port that another process has open"),
     def(Id::Autobaud, 1, "autobaud", 'a', Arg::Optional, "method", "infer baud rate using ascii, nmea, ubx data (default is ubx)"),
@@ -980,7 +980,7 @@ pub fn run(args: &[String]) -> i32 {
 /// A running gpsfeed owns the receiver's port, so anything that touches the port would fight it for the bytes (and could
 /// confuse it).  gpsfeed can offer a query port instead ([gpsfeed] query port in gpsctl.conf: a pseudo-terminal that passes
 /// only read-only UBX polls to the receiver).  When no port was named with -p and that port is there and usable, gpsctl
-/// uses it and nothing else: -Q and --check_timing go through it, the baud options (-a -b -B -M -X -s) are ignored with a
+/// uses it and nothing else: -Q, -e (which only reads) and --check_timing go through it, the baud options (-a -b -B -M -X -s) are ignored with a
 /// warning, and every action that changes the receiver or reads its stream is refused, naming the way out (stop gpsfeed,
 /// or give -p).  An explicit -p goes to that port as always, and so does ublox-init at boot, before gpsfeed starts and
 /// before its port exists.  A stale link left by a crashed gpsfeed is not usable (the pty is gone), and an open that fails
@@ -1010,11 +1010,11 @@ fn feed_port(s: &Session, present: &dyn Fn(Id) -> bool) -> Result<Option<String>
     }
 
     // the query port is usable: see what was asked for...
-    let query = present(Id::Query) || present(Id::CheckTiming);
+    let query = present(Id::Query) || present(Id::Echo) || present(Id::CheckTiming);
     let refused = |what: &str| constraint_error(&format!(
-        "gpsfeed is running and owns the receiver's port, so {what} is not possible (only -Q and --check_timing are, \
+        "gpsfeed is running and owns the receiver's port, so {what} is not possible (only -Q, -e and --check_timing are, \
          through its query port); stop gpsfeed first (sudo systemctl stop gpsfeed), or give -p with the receiver's own port"));
-    const SHORT: [(Id, &str); 2] = [(Id::Echo, "-e"), (Id::Nmea, "-n")];
+    const SHORT: [(Id, &str); 1] = [(Id::Nmea, "-n")];
     const LONG: [(Id, &str); 5] = [(Id::Save, "--save_config"), (Id::Reset, "--reset"), (Id::FactoryReset, "--factory_reset"),
         (Id::Timing, "--configure_for_timing"), (Id::Satellites, "--satellites")];
     for (id, name) in SHORT.iter().chain(LONG.iter()) {
