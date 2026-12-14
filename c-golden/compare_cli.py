@@ -106,7 +106,6 @@ S("nmea yes", P + ["-n", "yes"]); S("nmea no", P + ["-n", "no", "-v"], stateful=
 S("nmea on + version", P + ["-n", "on", "-Q", "version"], stateful=True)
 S("nmea off already", P + ["-n", "n", "-Q", "version", "-vv"], {**KEYS, "0600": prt[:14] + b"\x01\x00" + prt[16:]})
 S("save", P + ["--save_config"]); S("reset", P + ["--reset"]); S("satellites", P + ["--satellites"], stateful=True)
-S("galileo", P + ["--galileo"], stateful=True);
 gnss_glo = gnss[:-8] + bytes.fromhex("06080e00 00000100")           # receiver has GLONASS off, the config says on
 gnss_noGal = gnss[:4 + 8 * 2] + bytes.fromhex("02040800 00000101") + gnss[4 + 8 * 3:]  # receiver has Galileo off
 gnss_same = gnss[:4+8*2]+bytes.fromhex("02040800 01000101")+gnss[4+8*3:]
@@ -268,7 +267,7 @@ m9ver = padded("EXT CORE 4.04 (7f89f7)", 30) + padded("00190000", 10) + padded("
 nover = padded("ROM CORE 3.01 (107888)", 30) + padded("00080000", 10) + padded("FWVER=SPG 3.01", 30)
 M9 = {**KEYS, "0a04": m9ver}
 S("m9 version", P + ["-Q", "version"], M9); S("m9 version json", P + ["-j", "-Q", "version"], M9); S("m9 version vv", P + ["-vv", "-Q", "version"], M9)
-S("m9 satellites", P + ["--satellites"], M9); S("m9 galileo vv", P + ["--galileo", "-vv"], M9); S("m9 timing", P + ["--configure_for_timing"], M9)
+S("m9 satellites", P + ["--satellites"], M9); S("m9 timing", P + ["--configure_for_timing"], M9)
 S("m9 timing then version", P + ["--configure_for_timing", "-Q", "version"], M9)
 S("no protver satellites", P + ["--satellites"], {**KEYS, "0a04": nover}); S("no protver version", P + ["-Q", "version"], {**KEYS, "0a04": nover})
 S("silent monver satellites", P + ["--satellites"], {**KEYS, "0a04": b"-"})

@@ -94,7 +94,7 @@ fn wrap(outer: &str, mut cause: Chain) -> Chain {
 enum Arg { None, Optional, Required }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Id { Version, Usage, Help, Verbose, Quiet, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Galileo, Satellites, Timing, CheckTiming, Save, Reset, Echo }
+enum Id { Version, Usage, Help, Verbose, Quiet, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Satellites, Timing, CheckTiming, Save, Reset, Echo }
 
 struct Def {
     id: Id,
@@ -111,7 +111,7 @@ const fn def(id: Id, max: u32, long: &'static str, short: char, arg: Arg, arg_na
 }
 
 // (the order matters: parsing, constraint checking and the actions all run in this order)
-const DEFS: [Def; 24] = [
+const DEFS: [Def; 23] = [
     def(Id::Version, 1, "version", 'V', Arg::None, "", "display the version of this program"),
     def(Id::Usage, 1, "usage", 'U', Arg::None, "", "display a short description of this program's usage"),
     def(Id::Help, 1, "help", '?', Arg::None, "", "display this help message"),
@@ -129,7 +129,6 @@ const DEFS: [Def; 24] = [
     def(Id::NewBaud, 1, "newbaud", 'B', Arg::Required, "baud rate", "change the U-Blox and host baud rates to the specified standard rate, from the rate given by -b or found by -a (with -a, that rate is also tried first); overrides \"baud rate\" in gpsctl.conf, which only --configure_for_timing applies"),
     def(Id::Nmea, 1, "nmea", 'n', Arg::Required, "yes/no", "configure whether the GPS sends NMEA data to the serial port (see \"Yes or no values\" below)"),
     def(Id::Query, 1, "query", 'Q', Arg::Required, "query type", "query the GPS for info (see \"Query types\" below); while gpsfeed is running this goes through its query port"),
-    def(Id::Galileo, 1, "galileo", '\0', Arg::None, "", "configure the GPS for Galileo Satellites"),
     def(Id::Satellites, 1, "satellites", '\0', Arg::None, "", "configure the GPS Satellites only"),
     def(Id::Timing, 1, "configure_for_timing", '\0', Arg::None, "", "configure the GPS for maximum timing precision"),
     def(Id::CheckTiming, 1, "check_timing", '\0', Arg::None, "", "check that the GPS matches the timing settings in gpsctl.conf and has a valid, accurate time; exits with an error if not"),
@@ -1016,8 +1015,8 @@ fn feed_port(s: &Session, present: &dyn Fn(Id) -> bool) -> Result<Option<String>
         "gpsfeed is running and owns the receiver's port, so {what} is not possible (only -Q and --check_timing are, \
          through its query port); stop gpsfeed first (sudo systemctl stop gpsfeed), or give -p with the receiver's own port"));
     const SHORT: [(Id, &str); 2] = [(Id::Echo, "-e"), (Id::Nmea, "-n")];
-    const LONG: [(Id, &str); 6] = [(Id::Save, "--save_config"), (Id::Reset, "--reset"), (Id::FactoryReset, "--factory_reset"),
-        (Id::Timing, "--configure_for_timing"), (Id::Galileo, "--galileo"), (Id::Satellites, "--satellites")];
+    const LONG: [(Id, &str); 5] = [(Id::Save, "--save_config"), (Id::Reset, "--reset"), (Id::FactoryReset, "--factory_reset"),
+        (Id::Timing, "--configure_for_timing"), (Id::Satellites, "--satellites")];
     for (id, name) in SHORT.iter().chain(LONG.iter()) {
         if present(*id) {
             return Err(refused(name));
@@ -1199,7 +1198,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                     Id::NewBaud => action_new_baud(s),
                     Id::Nmea => action_nmea(s),
                     Id::Query => action_query(s),
-                    Id::Galileo | Id::Satellites => action_satellites(s),
+                    Id::Satellites => action_satellites(s),
                     Id::Timing => action_timing(s),
                     Id::CheckTiming => action_check_timing(s),
                     Id::Save => action_save(s),

@@ -321,7 +321,7 @@ there, and `gpsctl -Q` uses it:
 * When no `-p` is given and the query port exists and can be opened, `gpsctl` uses it and never touches the receiver's own port:
   `-Q` and `--check_timing` go through it; the baud options (`-a -b -B -M -X -s`) are ignored with a warning when a query goes
   with them (alone they are refused); and everything that would change the receiver or read its stream (`-e -n --save_config
-  --reset --factory_reset --configure_for_timing --galileo --satellites`) is refused, with a message that says to stop gpsfeed
+  --reset --factory_reset --configure_for_timing --satellites`) is refused, with a message that says to stop gpsfeed
   (`sudo systemctl stop gpsfeed`) or to give `-p /dev/ttyAMA0`.  An explicit `-p` goes to that port as always, so `ublox-init` at boot,
   before gpsfeed has started and before its port exists, is unchanged.  If the query port cannot be opened (a stale link left by a
   crash, or no permission), gpsctl says so on stderr and uses the receiver's own port.
@@ -360,7 +360,6 @@ there, and `gpsctl -Q` uses it:
     -B, --newbaud <baud rate>   change the U-Blox and host baud rates to the specified standard rate, from the rate given by -b or found by -a (with -a, that rate is also tried first); overrides "baud rate" in gpsctl.conf, which only --configure_for_timing applies
     -n, --nmea <yes/no>         configure whether the GPS sends NMEA data to the serial port (see "Yes or no values" below)
     -Q, --query <query type>    query the GPS for info (see "Query types" below)
-        --galileo               configure the GPS for Galileo Satellites
         --satellites            configure the GPS Satellites only
         --configure_for_timing  configure the GPS for maximum timing precision
         --check_timing          check that the GPS matches the timing settings in gpsctl.conf and has a valid, accurate time; exits with an error if not
@@ -498,7 +497,7 @@ always print the reason, even with `-q`.
 The file `/etc/gpsctl.conf` (or the file named by `GPSCTL_CONF`) is read for configuration options. It is optional.
 
 The `[gpsctl]` section determines which serial port gpsctl uses, the default verbosity, the default sync method and the range of baud rates that autobaud (`-a`) tries.
-The other sections are used by `--galileo`, `--satellites` and `--configure_for_timing`, and override the defaults
+The other sections are used by `--satellites` and `--configure_for_timing`, and override the defaults
 if present. Example configurations are in `etc/`: `gpsctl.conf` (the one below), `gpsctl.conf.loose` (Galileo,
 and should almost always get a fix), `gpsctl.conf.ublox` (the u-blox 8 defaults) and `gpsctl.conf.default`
 (the settings found after `--reset`).
