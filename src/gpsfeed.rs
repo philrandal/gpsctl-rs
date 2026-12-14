@@ -182,7 +182,31 @@ pub fn timels_poll() -> Vec<u8> {
 
 /// CFG-MSG, 3-byte form: NAV-PVT once a second on the current port.
 pub fn pvt_enable() -> Vec<u8> {
-    frame(0x06, 0x01, &[0x01, 0x07, 0x01])
+    pvt_rate(1)
+}
+
+/// CFG-MSG, 3-byte form: NAV-PVT at `rate` (0 off) on the current port.
+pub fn pvt_rate(rate: u8) -> Vec<u8> {
+    frame(0x06, 0x01, &[0x01, 0x07, rate])
+}
+
+/// CFG-MSG poll, 2-byte form: NAV-PVT's rate on every port.
+pub fn pvt_rate_poll() -> Vec<u8> {
+    frame(0x06, 0x01, &[0x01, 0x07])
+}
+
+/// On a clean exit: the frame that puts NAV-PVT back as it was found, or None if there is nothing to do (it was not enabled
+/// by us, its original rate is not known, or it is what we set anyway).  A later `gpsctl --save_config` would otherwise save
+/// our change.
+pub fn pvt_restore(f: &Feed) -> Option<(Vec<u8>, String)> {
+    if !f.use_ubx || !f.pvt_enabled || f.pvt_state != 2 {
+        return None;
+    }
+    match f.pvt_orig {
+        Some(0) => Some((pvt_rate(0), "gpsfeed: UBX-NAV-PVT switched off again".to_string())),
+        Some(r) if r != 1 => Some((pvt_rate(r), format!("gpsfeed: UBX-NAV-PVT set back to its rate of {r}"))),
+        _ => None,
+    }
 }
 
 /// 0, 1 (insert) or 2 (delete) from a 24-byte NAV-TIMELS body; None if the length is wrong.  A leap second more than
@@ -430,6 +454,17 @@ pub struct Feed {
     leap: i32,
     leap_until: f64,
     ubx: UbxParser,
+    /// NAV-PVT (source = ubx) is left as it was found: before enabling it the caller polls its rate (`pvt_rate_poll`) and
+    /// sets `pvt_state` to 1; the answer sets `pvt_orig` and `pvt_state` to 2.  0 = not asked yet, 1 = waiting, 2 = known
+    /// (or given up on, with `pvt_orig` None).
+    pub pvt_state: u8,
+    pub pvt_asked_at: f64,
+    /// index of our port in the CFG-MSG answer: 1 for UART1 (the default), 3 for USB
+    pub pvt_port: usize,
+    /// the rate the answer gave for our port (0 = off), None if not known
+    pub pvt_orig: Option<u8>,
+    /// the enable has been sent
+    pub pvt_enabled: bool,
     /// log lines waiting to be printed (the caller drains them)
     pub messages: Vec<String>,
 }
@@ -460,6 +495,11 @@ impl Feed {
             leap: 0,
             leap_until: 0.0,
             ubx: UbxParser::new(),
+            pvt_state: 0,
+            pvt_asked_at: 0.0,
+            pvt_port: 1,
+            pvt_orig: None,
+            pvt_enabled: false,
             messages: Vec::new(),
         }
     }
@@ -637,6 +677,20 @@ impl Feed {
             // inside a UBX frame: these bytes are not NMEA
             if self.ubx.feed(c) {
                 self.mark_valid(now);
+                if self.ubx.cls == 0x06 && self.ubx.id == 0x01 && self.ubx.len == 8 && self.pvt_state == 1
+                    && self.ubx.payload[0] == 0x01 && self.ubx.payload[1] == 0x07
+                {
+                    let orig = self.ubx.payload[2 + self.pvt_port];
+                    self.pvt_orig = Some(orig);
+                    self.pvt_state = 2;
+                    if self.verbose > 0 {
+                        if orig == 0 {
+                            self.say("gpsfeed: UBX-NAV-PVT was off (it will be switched off again on exit)".to_string());
+                        } else {
+                            self.say(format!("gpsfeed: UBX-NAV-PVT was already on (rate {orig}; it will be left as it was)"));
+                        }
+                    }
+                }
                 if self.ubx.cls == 0x01 {
                 let len = self.ubx.len;
                 let payload = self.ubx.payload;
@@ -1112,6 +1166,54 @@ mod tests {
         assert!(!f.garbled(13.0));
         f.check_silence(13.0);
         assert!(f.messages[0].starts_with("gpsfeed: no sample sent for 10 s"));
+    }
+
+    #[test]
+    fn pvt_rate_frames() {
+        assert_eq!(pvt_rate(1), pvt_enable());
+        assert_eq!(&pvt_rate(0)[..9], &[0xB5, 0x62, 0x06, 0x01, 0x03, 0x00, 0x01, 0x07, 0x00]);
+        assert_eq!(&pvt_rate_poll()[..8], &[0xB5, 0x62, 0x06, 0x01, 0x02, 0x00, 0x01, 0x07]);
+    }
+
+    fn feed_with_answer(rate_uart1: u8, state: u8) -> Feed {
+        let mut f = Feed::new("/nonexistent", Box::new(|_| Ok(())));
+        f.use_ubx = true;
+        f.verbose = 1;
+        f.pvt_state = state;
+        let mut body = vec![0x01, 0x07, 0, rate_uart1, 0, 0, 0, 0];
+        body[2] = 0;
+        let bytes = frame(0x06, 0x01, &body);
+        for b in bytes {
+            f.byte(b, Arrival { sec: 0, usec: 0 }, 1.0);
+        }
+        f
+    }
+
+    #[test]
+    fn pvt_rate_answer_is_remembered_and_restored() {
+        let mut f = feed_with_answer(0, 1);
+        assert_eq!((f.pvt_state, f.pvt_orig), (2, Some(0)));
+        assert!(f.messages.iter().any(|m| m.contains("was off")));
+        assert!(pvt_restore(&f).is_none(), "nothing to restore until we have enabled it");
+        f.pvt_enabled = true;
+        assert_eq!(pvt_restore(&f).unwrap().0, pvt_rate(0));
+
+        let mut g = feed_with_answer(5, 1);
+        g.pvt_enabled = true;
+        assert_eq!(pvt_restore(&g).unwrap().0, pvt_rate(5));
+
+        let mut h = feed_with_answer(1, 1);
+        h.pvt_enabled = true;
+        assert!(pvt_restore(&h).is_none(), "already at the rate we set");
+    }
+
+    #[test]
+    fn pvt_answer_is_ignored_unless_asked_for_and_unknown_means_leave_it() {
+        let mut f = feed_with_answer(0, 0); // never asked: the answer is not ours
+        assert_eq!((f.pvt_state, f.pvt_orig), (0, None));
+        f.pvt_enabled = true;
+        f.pvt_state = 2; // gave up waiting
+        assert!(pvt_restore(&f).is_none());
     }
 
     #[test]

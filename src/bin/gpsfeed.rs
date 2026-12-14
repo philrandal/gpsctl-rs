@@ -5,7 +5,7 @@
 //! `[gpsfeed] socket`, `leap` (yes/no), `source` (nmea or ubx).  Run it as root: chrony's socket is root-only.
 use gpsctl_rs::config::Config;
 use gpsctl_rs::cli::version_text_for;
-use gpsctl_rs::gpsfeed::{parse_args, pvt_enable, rates_to_try, timels_poll, Arrival, Detector, Feed, Parsed, HELP};
+use gpsctl_rs::gpsfeed::{parse_args, pvt_rate, pvt_rate_poll, pvt_restore, rates_to_try, timels_poll, Arrival, Detector, Feed, Parsed, HELP};
 use gpsctl_rs::queryport::QueryPort;
 use gpsctl_rs::serial::{SttyPort, Transport};
 use std::os::unix::net::UnixDatagram;
@@ -212,6 +212,7 @@ fn run() -> i32 {
         }
         feed.reset(mono());
         feed.baud = cur_baud;
+        feed.pvt_port = if port.contains("ACM") { 3 } else { 1 };
         let mut next_poll = 0.0;
         let mut next_sweep = 0.0;
         while !STOP.load(Ordering::SeqCst) {
@@ -235,16 +236,37 @@ fn run() -> i32 {
             // requests are never sent while the data is garbled: at a wrong rate they only make frame errors
             if mono() >= next_poll && !feed.garbled(mono()) {
                 let mut ok = true;
-                if leap_enabled {
-                    ok &= serial.write_all(&timels_poll()).is_ok();
-                }
+                let mut waiting = false; // the NAV-PVT rate answer is still awaited: ask nothing else yet
+                next_poll = mono() + 30.0;
                 if use_ubx {
-                    ok &= serial.write_all(&pvt_enable()).is_ok();
+                    if feed.pvt_state == 0 {
+                        // first: what is the rate now?
+                        ok &= serial.write_all(&pvt_rate_poll()).is_ok();
+                        feed.pvt_state = 1;
+                        feed.pvt_asked_at = mono();
+                    }
+                    if feed.pvt_state == 1 && mono() - feed.pvt_asked_at >= 1.5 {
+                        // no answer: enable anyway, but do not switch it off later
+                        if verbose > 0 {
+                            eprintln!("gpsfeed: no answer to the UBX-NAV-PVT rate poll; it will be left on at exit");
+                        }
+                        feed.pvt_orig = None;
+                        feed.pvt_state = 2;
+                    }
+                    if feed.pvt_state == 2 {
+                        ok &= serial.write_all(&pvt_rate(1)).is_ok();
+                        feed.pvt_enabled = true;
+                    } else {
+                        waiting = true;
+                        next_poll = mono() + 0.25;
+                    }
+                }
+                if leap_enabled && !waiting {
+                    ok &= serial.write_all(&timels_poll()).is_ok();
                 }
                 if !ok && verbose > 1 {
                     eprintln!("gpsfeed: request write failed");
                 }
-                next_poll = mono() + 30.0;
             }
             feed.check_silence(mono());
             for m in feed.messages.drain(..) {
@@ -273,6 +295,14 @@ fn run() -> i32 {
             }
         }
         if STOP.load(Ordering::SeqCst) {
+            // leave the receiver as it was found: NAV-PVT back to its original rate
+            if let Some((frame, text)) = pvt_restore(&feed) {
+                if serial.write_all(&frame).is_ok() && verbose > 0 {
+                    eprintln!("{text}");
+                }
+            } else if use_ubx && feed.pvt_enabled && verbose > 0 {
+                eprintln!("gpsfeed: leaving UBX-NAV-PVT as it is");
+            }
             break;
         }
         eprintln!("gpsfeed: lost {port}, reopening");
