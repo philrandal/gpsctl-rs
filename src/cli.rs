@@ -822,9 +822,51 @@ fn action_satellites(s: &mut Session) -> Result<(), Chain> {
     r.map_err(|e| wrap("problem configuring the GPS satellites", split_chain(&e)))
 }
 
+/// The receiver's output can hold UBX frames (NAV-PVT, which gpsfeed asks for, or anything enabled in it), which are
+/// binary, so they are left out of the echo.  A frame is held back until it is complete and its checksum is right; bytes
+/// that turn out not to be a frame (no 0x62 after the 0xB5, a length over `ECHO_UBX_MAX`, a bad checksum) are shown as
+/// they came.  A frame cut short by the end of the echo is dropped.
+const ECHO_UBX_MAX: usize = 1024;
+
+#[derive(Default)]
+struct EchoFilter {
+    hold: Vec<u8>,
+}
+
+impl EchoFilter {
+    fn feed(&mut self, c: u8, out: &mut Vec<u8>) {
+        if self.hold.is_empty() {
+            if c == 0xB5 { self.hold.push(c); } else { out.push(c); }
+            return;
+        }
+        if self.hold.len() == 1 && c != 0x62 {
+            // not a frame start after all; c may start another
+            out.append(&mut self.hold);
+            self.feed(c, out);
+            return;
+        }
+        self.hold.push(c);
+        let n = self.hold.len();
+        if n == 6 {
+            let len = self.hold[4] as usize | (self.hold[5] as usize) << 8;
+            if len > ECHO_UBX_MAX { out.append(&mut self.hold); }
+            return;
+        }
+        if n >= 8 {
+            let len = self.hold[4] as usize | (self.hold[5] as usize) << 8;
+            if n == len + 8 {
+                let (mut a, mut b) = (0u8, 0u8);
+                for &x in &self.hold[2..n - 2] { a = a.wrapping_add(x); b = b.wrapping_add(a); }
+                if a == self.hold[n - 2] && b == self.hold[n - 1] { self.hold.clear(); } else { out.append(&mut self.hold); }
+            }
+        }
+    }
+}
+
 fn action_echo(s: &mut Session) -> Result<(), Chain> {
     if v2!(s) { println!("Starting echo..."); }
     apply_nmea_best_effort(s);
+    let mut filter = EchoFilter::default();
     let start = Instant::now();
     let max = Duration::from_secs(s.cd.echo_seconds.max(0) as u64);
     let forever = s.cd.echo_seconds == 0;
@@ -834,8 +876,10 @@ fn action_echo(s: &mut Session) -> Result<(), Chain> {
             Err(e) => return Err(wrap("couldn't read character while echoing", one(e))),
             Ok(None) => continue,
             Ok(Some(b)) => {
+                let mut shown = Vec::new();
+                filter.feed(b, &mut shown);
                 let mut o = out.lock();
-                let _ = o.write_all(&[b]);
+                let _ = o.write_all(&shown);
                 if b == b'\n' { let _ = o.flush(); }
             }
         }
@@ -1232,6 +1276,45 @@ fn errno_text(e: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod version_tests {
+    fn echoed(bytes: &[u8]) -> Vec<u8> {
+        let mut f = EchoFilter::default();
+        let mut out = Vec::new();
+        for &b in bytes { f.feed(b, &mut out); }
+        out
+    }
+
+    fn ubx(class: u8, id: u8, body: &[u8]) -> Vec<u8> {
+        let mut v = vec![0xB5, 0x62, class, id, body.len() as u8, (body.len() >> 8) as u8];
+        v.extend_from_slice(body);
+        let (mut a, mut b) = (0u8, 0u8);
+        for &x in &v[2..] { a = a.wrapping_add(x); b = b.wrapping_add(a); }
+        v.push(a);
+        v.push(b);
+        v
+    }
+
+    #[test]
+    fn echo_drops_good_ubx_frames_and_keeps_nmea() {
+        let mut data = b"$GNRMC,1*00\r\n".to_vec();
+        data.extend(ubx(1, 7, &[9; 92]));
+        data.extend_from_slice(b"$GNZDA,2*00\r\n");
+        assert_eq!(echoed(&data), b"$GNRMC,1*00\r\n$GNZDA,2*00\r\n".to_vec());
+    }
+
+    #[test]
+    fn echo_shows_bytes_that_are_not_a_good_frame() {
+        let mut bad = ubx(1, 7, &[1, 2, 3]);
+        let n = bad.len();
+        bad[n - 1] ^= 1;                                  // bad checksum
+        assert_eq!(echoed(&bad), bad);
+        assert_eq!(echoed(&[0xB5, 0x41, b'x']), vec![0xB5, 0x41, b'x']);
+        let mut twice = vec![0xB5];
+        twice.extend(ubx(1, 7, &[]));                     // a stray B5 right before a real frame
+        assert_eq!(echoed(&twice), vec![0xB5]);
+        let long = [0xB5, 0x62, 1, 7, 0, 0x10, 0, 0];     // length 4096: too long, shown as it came
+        assert_eq!(echoed(&long), long.to_vec());
+    }
+
     use super::*;
 
     #[test]
