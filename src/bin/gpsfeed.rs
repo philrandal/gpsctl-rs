@@ -1,4 +1,4 @@
-//! gpsfeed (PROTOTYPE): feeds chrony's SOCK refclock from the receiver's NMEA or UBX time messages, so gpsd is not
+//! gpsfeed: feeds chrony's SOCK refclock from the receiver's NMEA or UBX time messages, so gpsd is not
 //! needed.  The Rust twin of gpsfeed.c: `gpsfeed [-B baud] [-c conf] [-s socket] [-v] [-V] [-h]` (see `gpsfeed --help`).
 //!
 //! Configuration (gpsctl.conf; the file is /etc/gpsctl.conf, or $GPSCTL_CONF, or -c): `[gpsctl] port`, and

@@ -131,7 +131,7 @@ with Raspberry Pi OS (NetworkManager); other setups may need adjusting.
 | `etc/gpsctl.conf` | `/etc/gpsctl.conf` | the receiver settings gpsctl applies at boot and checks against (the variants `gpsctl.conf.default`, `.loose` and `.ublox` are alternatives) |
 | `etc/default/gpsctl` | `/etc/default/gpsctl` | commented-out examples of the options the units pass to gpsctl (`PARAMS`), to the boot check (`CHECK_PARAMS`) and to gpsfeed (`FEED_PARAMS`); the units' own defaults apply until you uncomment one |
 | `etc/default/gpsd` | `/etc/default/gpsd` | gpsd's devices (`/dev/ttyAMA0` and `/dev/pps0`) and options |
-| `etc/systemd/system/gpsfeed.service` | `/etc/systemd/system/` | optional prototype: runs `gpsfeed` in place of gpsd (see below) |
+| `etc/systemd/system/gpsfeed.service` | `/etc/systemd/system/` | optional: runs `gpsfeed` in place of gpsd (see below) |
 
 Boot order is `ublox-init`, then `chrony`, then `gpsd`.  gpsd must start after chrony because it connects to the SOCK
 refclock socket that chrony creates, and `PartOf=chrony.service` makes systemd restart gpsd whenever chrony is restarted
@@ -250,7 +250,7 @@ threshold.  If it does not, the alternative is a fan that runs all the time at l
 A healthy `chronyc sources` shows the PPS source selected (`#*`) with an offset of a few hundred nanoseconds or
 less, and the network servers as `^-`.
 
-### gpsfeed: feeding chrony without gpsd (prototype)
+### gpsfeed: feeding chrony without gpsd
 `gpsfeed` (the Rust twin of the C program of the same name, `src/gpsfeed.rs` and `src/bin/gpsfeed.rs`) is an optional, experimental program that does gpsd's one job in this setup: it tells chrony which second each
 PPS pulse belongs to.  It reads the receiver's time messages and writes a sample to the same chrony SOCK refclock socket
 that gpsd uses, so gpsd can be left out.  chrony still reads the PPS signal itself, and `chrony.conf` does not change
@@ -342,7 +342,7 @@ there, and `gpsctl -Q` uses it:
 * The port is `root:` the group of the receiver's own port (so whoever can use `/dev/ttyAMA0` can query), mode 0660;
   `query group` in `[gpsfeed]` names another group.  gpsctl only accepts a query port that is a pty owned by root.
 * While nobody has the port open gpsfeed ignores it, and it keeps feeding chrony during a query.  Queries
-  are not answered while the receiver's port is down or garbled (gpsctl times out).  This is a prototype: if several
+  are not answered while the receiver's port is down or garbled (gpsctl times out).  Known limit: if several
   gpsctl processes query at once they see each other's replies.  gpsfeed removes the link when it stops on SIGTERM or SIGINT; after
   a kill -9 the link is stale, and gpsctl finds the pty gone and uses the receiver's own port; gpsfeed makes the link afresh at its next start.  The C program's query port was tried on a Raspberry Pi 5 with an M8Q (all five queries, a
   refused `--save_config`, `chronyc tracking` stayed at PPS with sub-microsecond offsets); the Rust one has only run against a fake receiver.
