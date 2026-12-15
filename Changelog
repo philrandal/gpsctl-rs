@@ -1,3 +1,6 @@
+Unreleased - Phil Randal and Claude
+    gpsfeed is no longer described as a prototype (README, help text, unit file, source comments).  No behaviour change.
+
 2026-12-15 - Phil Randal and Claude - Release 3.0.0
     gpsfeed with source = ubx leaves the receiver's NAV-PVT setting as it found it: it polls NAV-PVT's rate (CFG-MSG) on its port
         before enabling it, and on a clean exit (SIGTERM, SIGINT) puts it back (off if it was off, the old rate if it was on at
@@ -10,7 +13,7 @@
     BREAKING: the --galileo option is removed.  It was an exact alias of --satellites (the same code ran for both), and
         --satellites is itself the first step of --configure_for_timing.  Use --satellites.  A script that still passes
         --galileo now gets "unrecognized option".  The owner will make the next release 3.0.0 because of this.
-    gpsfeed (prototype): a query port, as in the C program.  [gpsfeed] query port in gpsctl.conf (or -q PATH) makes a
+    gpsfeed: a query port, as in the C program.  [gpsfeed] query port in gpsctl.conf (or -q PATH) makes a
         pseudo-terminal that passes only read-only UBX polls from a client to the receiver and copies the receiver's output
         back; anything else is refused with a NAK, preceded by a UBX-INF-NOTICE that says why.  [gpsfeed] query group
         (default: the group of the receiver's port) sets who may open it, mode 0660.  gpsctl -Q, when it is the whole command
@@ -33,7 +36,7 @@
         reset, and GPSCTL_TRACE=1 in /etc/default/gpsctl for a byte trace.
 
 2026-12-12 - Phil Randal and Claude - Release 2.5.0
-    gpsfeed (prototype): the Rust twin of the C program of the same name (src/gpsfeed.rs, src/bin/gpsfeed.rs; build.sh builds
+    gpsfeed: the Rust twin of the C program of the same name (src/gpsfeed.rs, src/bin/gpsfeed.rs; build.sh builds
         it too).  It feeds chrony's SOCK refclock from NMEA (ZDA, or RMC when ZDA is missing) or, with [gpsfeed] source = ubx,
         from UBX-NAV-PVT, with the leap indicator from UBX-NAV-TIMELS, port reopening, a 10 s "no sample" warning, and the same
         log text as the C program; -a (listen-only search for the receiver's rate), -V, --help and long options as in C; etc/systemd/system/gpsfeed.service is the C repo's file, byte for byte.  25 new unit tests (they include the command line and the rate search)

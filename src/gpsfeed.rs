@@ -1,4 +1,4 @@
-//! gpsfeed (PROTOTYPE): reads the receiver's time messages and feeds chrony's SOCK refclock directly, so gpsd is not
+//! gpsfeed: reads the receiver's time messages and feeds chrony's SOCK refclock directly, so gpsd is not
 //! needed.  Port of gpsfeed.c; the sample, the gating and the log text are the same.
 //!
 //! chrony reads the PPS edge itself; this only labels the second (use it with `noselect`).  The time comes from NMEA
@@ -247,7 +247,7 @@ pub struct Args {
     pub autobaud: bool,
 }
 
-pub const HELP: &str = "gpsfeed - feed chrony's SOCK refclock from a u-blox receiver, in place of gpsd (prototype)
+pub const HELP: &str = "gpsfeed - feed chrony's SOCK refclock from a u-blox receiver, in place of gpsd
 
 usage: gpsfeed [options]
 

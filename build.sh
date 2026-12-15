@@ -40,7 +40,7 @@ if [ "${RUN_TESTS:-0}" = "1" ]; then
     cargo test --release --locked
 fi
 
-# gpsfeed is the optional prototype that feeds chrony's SOCK refclock in place of gpsd (see README.md)
+# gpsfeed is the optional program that feeds chrony's SOCK refclock in place of gpsd (see README.md)
 for BIN in gpsctl gpsfeed; do
     echo "Building $BIN for $TARGET ..."
     cargo build --release --locked --bin "$BIN" --target "$TARGET"
