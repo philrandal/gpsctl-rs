@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "3.0.1";
+pub const VERSION: &str = "3.0.2";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -1206,7 +1206,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                 Ok(()) => {
                     opened = true;
                     feed_used = true;
-                    if v2!(s) { println!("Using gpsfeed's query port (-p {p} to use the receiver's own port)"); }
+                    if v2!(s) { println!("Using gpsfeed's query port (-p {} to use the receiver's own port)", s.cfg.get("gpsctl:port").unwrap_or("/dev/serial0")); }
                 }
                 Err(e) => {
                     eprintln!("Note: gpsfeed's query port \"{p}\" could not be used ({e}); using the receiver's own port");
