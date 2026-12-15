@@ -682,9 +682,10 @@ it matches ([gpsctl](https://github.com/philrandal/gpsctl)).
 `gpsctl -V` (or `--version`) also says when and for what the program was built, which helps when reporting a problem:
 
     gpsctl version 3.0.0
-    built 2026-11-30 12:41:07 UTC
+    built 2026-12-15 08:34:37 UTC
     architecture aarch64, 64-bit, little-endian
-    compiler rustc 1.88.0
+    compiler rustc 1.100.1 version 3.0.0
+    built 2026-11-30 12:41:07 UTC
 
 The build time is in UTC (set `SOURCE_DATE_EPOCH` for a reproducible build) and the architecture is the one the binary was
 built for, so a cross-compiled build says `aarch64`.  `build.rs` records the date and the compiler version; it uses only
