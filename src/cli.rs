@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "2.5.0";
+pub const VERSION: &str = "3.0.0";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -38,6 +38,19 @@ fn one(msg: impl Into<String>) -> Chain { vec![msg.into()] }
 
 /// The library's errors are "wrapper: cause" strings; as a chain, so verbosity 1 can show just the root cause.
 fn split_chain(msg: &str) -> Chain {
+    // gpsfeed's explanation of a refused command ("received NAK (gpsfeed query port: only polls are allowed ...)") has a ": "
+    // of its own and belongs to the NAK link: split what comes before it, then put it back
+    if let Some(i) = msg.find(" (gpsfeed ") {
+        let mut chain = split_chain_plain(&msg[..i]);
+        if let Some(last) = chain.last_mut() {
+            last.push_str(&msg[i..]);
+        }
+        return chain;
+    }
+    split_chain_plain(msg)
+}
+
+fn split_chain_plain(msg: &str) -> Chain {
     // The library words a poll that gets no answer its own way ("CFG-PRT poll: timed out waiting for a UBX message");
     // C's pollUbx() says "Problem receiving poll response" caused by "timed out while waiting to receive UBX message".
     // Only that common case is translated, so the verbose output matches; other library errors keep their own words.
@@ -81,7 +94,7 @@ fn wrap(outer: &str, mut cause: Chain) -> Chain {
 enum Arg { None, Optional, Required }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Id { Version, Usage, Help, Verbose, Quiet, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Galileo, Satellites, Timing, CheckTiming, Save, Reset, Echo }
+enum Id { Version, Usage, Help, Verbose, Quiet, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Satellites, Timing, CheckTiming, Save, Reset, Echo }
 
 struct Def {
     id: Id,
@@ -98,13 +111,13 @@ const fn def(id: Id, max: u32, long: &'static str, short: char, arg: Arg, arg_na
 }
 
 // (the order matters: parsing, constraint checking and the actions all run in this order)
-const DEFS: [Def; 24] = [
+const DEFS: [Def; 23] = [
     def(Id::Version, 1, "version", 'V', Arg::None, "", "display the version of this program"),
     def(Id::Usage, 1, "usage", 'U', Arg::None, "", "display a short description of this program's usage"),
     def(Id::Help, 1, "help", '?', Arg::None, "", "display this help message"),
     def(Id::Verbose, 2, "verbose", 'v', Arg::None, "", "get verbose messages"),
     def(Id::Quiet, 1, "quiet", 'q', Arg::None, "", "suppress normal output"),
-    def(Id::Port, 1, "port", 'p', Arg::Required, "device", "specify the port device (default is '/dev/serial0')"),
+    def(Id::Port, 1, "port", 'p', Arg::Required, "device", "specify the port device (default is '/dev/serial0', or [gpsctl] port in gpsctl.conf); while gpsfeed is running, its query port ([gpsfeed] query port) is used instead, for -Q, -e and --check_timing only, unless -p is given"),
     def(Id::Json, 3, "json", 'j', Arg::None, "", "select JSON query output"),
     def(Id::SharedPort, 1, "shared_port", '\0', Arg::None, "", "allow use of a serial port that another process has open"),
     def(Id::Autobaud, 1, "autobaud", 'a', Arg::Optional, "method", "infer baud rate using ascii, nmea, ubx data (default is ubx)"),
@@ -115,8 +128,7 @@ const DEFS: [Def; 24] = [
     def(Id::FactoryReset, 1, "factory_reset", '\0', Arg::Required, "yes", "restore the GPS to its factory defaults, erasing its saved configuration; the GPS goes back to 9600 baud"),
     def(Id::NewBaud, 1, "newbaud", 'B', Arg::Required, "baud rate", "change the U-Blox and host baud rates to the specified standard rate, from the rate given by -b or found by -a (with -a, that rate is also tried first); overrides \"baud rate\" in gpsctl.conf, which only --configure_for_timing applies"),
     def(Id::Nmea, 1, "nmea", 'n', Arg::Required, "yes/no", "configure whether the GPS sends NMEA data to the serial port (see \"Yes or no values\" below)"),
-    def(Id::Query, 1, "query", 'Q', Arg::Required, "query type", "query the GPS for info (see \"Query types\" below)"),
-    def(Id::Galileo, 1, "galileo", '\0', Arg::None, "", "configure the GPS for Galileo Satellites"),
+    def(Id::Query, 1, "query", 'Q', Arg::Required, "query type", "query the GPS for info (see \"Query types\" below); while gpsfeed is running this goes through its query port"),
     def(Id::Satellites, 1, "satellites", '\0', Arg::None, "", "configure the GPS Satellites only"),
     def(Id::Timing, 1, "configure_for_timing", '\0', Arg::None, "", "configure the GPS for maximum timing precision"),
     def(Id::CheckTiming, 1, "check_timing", '\0', Arg::None, "", "check that the GPS matches the timing settings in gpsctl.conf and has a valid, accurate time; exits with an error if not"),
@@ -810,9 +822,51 @@ fn action_satellites(s: &mut Session) -> Result<(), Chain> {
     r.map_err(|e| wrap("problem configuring the GPS satellites", split_chain(&e)))
 }
 
+/// The receiver's output can hold UBX frames (NAV-PVT, which gpsfeed asks for, or anything enabled in it), which are
+/// binary, so they are left out of the echo.  A frame is held back until it is complete and its checksum is right; bytes
+/// that turn out not to be a frame (no 0x62 after the 0xB5, a length over `ECHO_UBX_MAX`, a bad checksum) are shown as
+/// they came.  A frame cut short by the end of the echo is dropped.
+const ECHO_UBX_MAX: usize = 1024;
+
+#[derive(Default)]
+struct EchoFilter {
+    hold: Vec<u8>,
+}
+
+impl EchoFilter {
+    fn feed(&mut self, c: u8, out: &mut Vec<u8>) {
+        if self.hold.is_empty() {
+            if c == 0xB5 { self.hold.push(c); } else { out.push(c); }
+            return;
+        }
+        if self.hold.len() == 1 && c != 0x62 {
+            // not a frame start after all; c may start another
+            out.append(&mut self.hold);
+            self.feed(c, out);
+            return;
+        }
+        self.hold.push(c);
+        let n = self.hold.len();
+        if n == 6 {
+            let len = self.hold[4] as usize | (self.hold[5] as usize) << 8;
+            if len > ECHO_UBX_MAX { out.append(&mut self.hold); }
+            return;
+        }
+        if n >= 8 {
+            let len = self.hold[4] as usize | (self.hold[5] as usize) << 8;
+            if n == len + 8 {
+                let (mut a, mut b) = (0u8, 0u8);
+                for &x in &self.hold[2..n - 2] { a = a.wrapping_add(x); b = b.wrapping_add(a); }
+                if a == self.hold[n - 2] && b == self.hold[n - 1] { self.hold.clear(); } else { out.append(&mut self.hold); }
+            }
+        }
+    }
+}
+
 fn action_echo(s: &mut Session) -> Result<(), Chain> {
     if v2!(s) { println!("Starting echo..."); }
     apply_nmea_best_effort(s);
+    let mut filter = EchoFilter::default();
     let start = Instant::now();
     let max = Duration::from_secs(s.cd.echo_seconds.max(0) as u64);
     let forever = s.cd.echo_seconds == 0;
@@ -822,8 +876,10 @@ fn action_echo(s: &mut Session) -> Result<(), Chain> {
             Err(e) => return Err(wrap("couldn't read character while echoing", one(e))),
             Ok(None) => continue,
             Ok(Some(b)) => {
+                let mut shown = Vec::new();
+                filter.feed(b, &mut shown);
                 let mut o = out.lock();
-                let _ = o.write_all(&[b]);
+                let _ = o.write_all(&shown);
                 if b == b'\n' { let _ = o.flush(); }
             }
         }
@@ -965,6 +1021,71 @@ pub fn run(args: &[String]) -> i32 {
     status
 }
 
+/// A running gpsfeed owns the receiver's port, so anything that touches the port would fight it for the bytes (and could
+/// confuse it).  gpsfeed can offer a query port instead ([gpsfeed] query port in gpsctl.conf: a pseudo-terminal that passes
+/// only read-only UBX polls to the receiver).  When no port was named with -p and that port is there and usable, gpsctl
+/// uses it and nothing else: -Q, -e (which only reads) and --check_timing go through it, the baud options (-a -b -B -M -X -s) are ignored with a
+/// warning, and every action that changes the receiver or reads its stream is refused, naming the way out (stop gpsfeed,
+/// or give -p).  An explicit -p goes to that port as always, and so does ublox-init at boot, before gpsfeed starts and
+/// before its port exists.  A stale link left by a crashed gpsfeed is not usable (the pty is gone), and an open that fails
+/// later falls back to the receiver's own port (see `process`).  The checks make sure that what the link points at is a pty
+/// made by root, not some other device.
+fn feed_port(s: &Session, present: &dyn Fn(Id) -> bool) -> Result<Option<String>, Chain> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    extern "C" {
+        fn access(path: *const std::os::raw::c_char, mode: i32) -> i32;
+    }
+    if present(Id::Port) {
+        return Ok(None);
+    }
+    let Some(path) = s.cfg.get("gpsfeed:query port").filter(|p| !p.is_empty()).map(|p| p.to_string()) else { return Ok(None) };
+    let Ok(real) = std::fs::canonicalize(&path) else { return Ok(None) };
+    let Ok(meta) = std::fs::metadata(&real) else { return Ok(None) };
+    if !(real.starts_with("/dev/pts/") && meta.file_type().is_char_device() && meta.uid() == 0) {
+        return Ok(None);
+    }
+    if let Ok(c) = std::ffi::CString::new(path.as_bytes()) {
+        // R_OK | W_OK
+        if unsafe { access(c.as_ptr(), 4 | 2) } != 0 {
+            let e = std::io::Error::last_os_error();
+            eprintln!("Note: gpsfeed's query port \"{path}\" could not be used ({}); using the receiver's own port", errno_text(&e));
+            return Ok(None);
+        }
+    }
+
+    // the query port is usable: see what was asked for...
+    let query = present(Id::Query) || present(Id::Echo) || present(Id::CheckTiming);
+    let refused = |what: &str| constraint_error(&format!(
+        "gpsfeed is running and owns the receiver's port, so {what} is not possible (only -Q, -e and --check_timing are, \
+         through its query port); stop gpsfeed first (sudo systemctl stop gpsfeed), or give -p with the receiver's own port"));
+    const SHORT: [(Id, &str); 1] = [(Id::Nmea, "-n")];
+    const LONG: [(Id, &str); 5] = [(Id::Save, "--save_config"), (Id::Reset, "--reset"), (Id::FactoryReset, "--factory_reset"),
+        (Id::Timing, "--configure_for_timing"), (Id::Satellites, "--satellites")];
+    for (id, name) in SHORT.iter().chain(LONG.iter()) {
+        if present(*id) {
+            return Err(refused(name));
+        }
+    }
+    const BAUD: [(Id, &str); 6] = [(Id::Autobaud, "-a"), (Id::Baud, "-b"), (Id::NewBaud, "-B"), (Id::MinBaud, "-M"),
+        (Id::MaxBaud, "-X"), (Id::Sync, "-s")];
+    if !query {
+        // nothing to ask the query port, so a baud option on its own has nothing left to do: say so, rather than
+        // silently going to the receiver's own port...
+        for (id, name) in BAUD.iter() {
+            if present(*id) {
+                return Err(refused(name));
+            }
+        }
+        return Ok(None);
+    }
+    for (id, name) in BAUD.iter() {
+        if present(*id) {
+            eprintln!("Warning: {name} is ignored, as gpsfeed's query port is used (the receiver's port is gpsfeed's)");
+        }
+    }
+    Ok(Some(path))
+}
+
 fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
     let (recs, first_unused) = parse_args(args)?;
     let present = |id: Id| recs.iter().any(|r| DEFS[r.def].id == id);
@@ -1051,6 +1172,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
     if let Some(extra) = first_unused {
         return Err(constraint_error(&format!("unexpected command-line argument \"{extra}\"")));
     }
+    let feed = feed_port(s, &present)?;
     for (di, d) in DEFS.iter().enumerate() {
         if !recs.iter().any(|r| r.def == di) { continue; }
         let bad = match d.id {
@@ -1073,7 +1195,26 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
             s.cd.max_baud, if present(Id::MaxBaud) { "-X, --maxbaud" } else { "gpsctl.conf or the default" })));
     }
 
-    // setup: find the port and open it
+    // setup: find the port and open it.  gpsfeed's query port, if one was chosen: when it cannot be opened (nobody home, or
+    // no permission) fall back to the receiver's own port, and say so on stderr so that -j output stays clean
+    let mut opened = false;
+    let mut feed_used = false;
+    if s.cd.port.is_none() {
+        if let Some(p) = feed {
+            s.cd.port = Some(p.clone());
+            match open_port(s) {
+                Ok(()) => {
+                    opened = true;
+                    feed_used = true;
+                    if v2!(s) { println!("Using gpsfeed's query port (-p {p} to use the receiver's own port)"); }
+                }
+                Err(e) => {
+                    eprintln!("Note: gpsfeed's query port \"{p}\" could not be used ({e}); using the receiver's own port");
+                    s.cd.port = None;
+                }
+            }
+        }
+    }
     if s.cd.port.is_none() {
         let p = s.cfg.get("gpsctl:port").unwrap_or("/dev/serial0").to_string();
         if device_is_terminal(&p).is_err() {
@@ -1081,8 +1222,10 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
         }
         s.cd.port = Some(p);
     }
-    if let Err(e) = open_port(s) {
-        die(&e);
+    if !opened {
+        if let Err(e) = open_port(s) {
+            die(&e);
+        }
     }
 
     // the actions, in definition order, each with one retry after the port has been reopened
@@ -1091,6 +1234,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
             let run_action = |s: &mut Session| -> Result<(), Chain> {
                 match d.id {
                     Id::Quiet => { s.cd.verbosity = 0; Ok(()) }
+                    Id::Autobaud | Id::Baud | Id::NewBaud | Id::Sync if feed_used => Ok(()),   // gpsfeed's port: no baud rate
                     Id::Autobaud => action_autobaud(s),
                     Id::Baud => action_baud(s),
                     Id::Sync => action_sync(s),
@@ -1098,7 +1242,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                     Id::NewBaud => action_new_baud(s),
                     Id::Nmea => action_nmea(s),
                     Id::Query => action_query(s),
-                    Id::Galileo | Id::Satellites => action_satellites(s),
+                    Id::Satellites => action_satellites(s),
                     Id::Timing => action_timing(s),
                     Id::CheckTiming => action_check_timing(s),
                     Id::Save => action_save(s),
@@ -1132,6 +1276,45 @@ fn errno_text(e: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod version_tests {
+    fn echoed(bytes: &[u8]) -> Vec<u8> {
+        let mut f = EchoFilter::default();
+        let mut out = Vec::new();
+        for &b in bytes { f.feed(b, &mut out); }
+        out
+    }
+
+    fn ubx(class: u8, id: u8, body: &[u8]) -> Vec<u8> {
+        let mut v = vec![0xB5, 0x62, class, id, body.len() as u8, (body.len() >> 8) as u8];
+        v.extend_from_slice(body);
+        let (mut a, mut b) = (0u8, 0u8);
+        for &x in &v[2..] { a = a.wrapping_add(x); b = b.wrapping_add(a); }
+        v.push(a);
+        v.push(b);
+        v
+    }
+
+    #[test]
+    fn echo_drops_good_ubx_frames_and_keeps_nmea() {
+        let mut data = b"$GNRMC,1*00\r\n".to_vec();
+        data.extend(ubx(1, 7, &[9; 92]));
+        data.extend_from_slice(b"$GNZDA,2*00\r\n");
+        assert_eq!(echoed(&data), b"$GNRMC,1*00\r\n$GNZDA,2*00\r\n".to_vec());
+    }
+
+    #[test]
+    fn echo_shows_bytes_that_are_not_a_good_frame() {
+        let mut bad = ubx(1, 7, &[1, 2, 3]);
+        let n = bad.len();
+        bad[n - 1] ^= 1;                                  // bad checksum
+        assert_eq!(echoed(&bad), bad);
+        assert_eq!(echoed(&[0xB5, 0x41, b'x']), vec![0xB5, 0x41, b'x']);
+        let mut twice = vec![0xB5];
+        twice.extend(ubx(1, 7, &[]));                     // a stray B5 right before a real frame
+        assert_eq!(echoed(&twice), vec![0xB5]);
+        let long = [0xB5, 0x62, 1, 7, 0, 0x10, 0, 0];     // length 4096: too long, shown as it came
+        assert_eq!(echoed(&long), long.to_vec());
+    }
+
     use super::*;
 
     #[test]

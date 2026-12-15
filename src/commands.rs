@@ -74,7 +74,7 @@ pub fn save_config_mask<T: Transport>(u: &mut Ubx<T>, mask: u32) -> R {
 /// ubxReset(): cold start; the receiver never acknowledges it, so there is nothing to wait for.
 pub fn reset<T: Transport>(u: &mut Ubx<T>) -> R {
     let f = cfg_cfg::reset_frame();
-    u.send(f[2], f[3], &f[6..f.len() - 2]).map_err(|e| e.to_string())
+    u.send_unacked(f[2], f[3], &f[6..f.len() - 2]).map_err(|e| e.to_string())
 }
 
 /// ubxSetNMEAData(): switch NMEA output on the UART on or off (bit 1 of the CFG-PRT output protocols).
@@ -145,7 +145,7 @@ pub const GNSS_RESTART_MAX_MS: u64 = 10000;
 /// ubxHardwareRestartAndWait(): CFG-RST (hot start, resetMode 0x04 = hardware reset after a controlled shutdown, never
 /// ACKed), wait, and resynchronize.  A hardware reset reloads the saved configuration and discards the current one.
 fn hardware_restart_and_wait<T: Transport>(u: &mut Ubx<T>, say: &mut dyn FnMut(u8, String)) -> R {
-    u.send(0x06, 0x04, &[0x00, 0x00, 0x04, 0x00]).map_err(|e| format!("problem restarting the GPS: {e}"))?;
+    u.send_unacked(0x06, 0x04, &[0x00, 0x00, 0x04, 0x00]).map_err(|e| format!("problem restarting the GPS: {e}"))?;
     u.t.pause(Duration::from_millis(GNSS_RESTART_WAIT_MS));
     let baud = u.t.baud();
     match crate::sync::ubx_sync(u, GNSS_RESTART_MAX_MS, baud) {
@@ -178,7 +178,7 @@ pub fn factory_reset<T: Transport>(u: &mut Ubx<T>, say: &mut dyn FnMut(u8, Strin
     body.extend_from_slice(&0u32.to_le_bytes());      // save mask: nothing
     body.extend_from_slice(&0xFFFFu32.to_le_bytes()); // load mask: all sections
     body.push(0x17);
-    u.send(0x06, 0x09, &body).map_err(|e| format!("problem sending the factory reset to the GPS: {e}"))?;
+    u.send_unacked(0x06, 0x09, &body).map_err(|e| format!("problem sending the factory reset to the GPS: {e}"))?;
 
     u.t.pause(Duration::from_millis(GNSS_RESTART_WAIT_MS));
     u.t.set_baud(FACTORY_BAUD).map_err(|e| format!("problem changing the host baud rate after the factory reset: {e}"))?;

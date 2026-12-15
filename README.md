@@ -1,8 +1,8 @@
-<h1 align="center"><b>gpsctl-rs 2.5.0</b></h1>
+<h1 align="center"><b>gpsctl-rs 3.0.0</b></h1>
 
 A Rust port of [gpsctl](https://github.com/philrandal/gpsctl), a utility for configuring and querying u-blox GPS
 receivers from a Raspberry Pi (or any Linux host) over a serial port. It has the same options, configuration file,
-output, JSON and exit status as release 2.5.0 of the C program, and uses only the Rust standard library (no crates).
+output, JSON and exit status as release 3.0.0 of the C program, and uses only the Rust standard library (no crates).
 
 ## What is gpsctl?
 *gpsctl* is a utility for Raspberry Pi computers using a u-blox GPS board. The original author's rig was a
@@ -266,6 +266,10 @@ and, apart from the port, uses a new section:
     source = ubx
     # send the leap-second indicator (UBX-NAV-TIMELS, polled every 30 s)
     leap = yes
+    # a pseudo-terminal for gpsctl -Q while gpsfeed runs (see "Querying the receiver while gpsfeed runs" below)
+    query port = /run/gpsfeed.tty
+    # who may use it (default: the group of the receiver's own port)
+    #query group = dialout
 
 * The sample is the arrival time and the difference between it and the receiver's UTC time.  chrony only needs the second
   to be right (within half a second), so the few-millisecond jitter of a serial read does not matter, but the delay does
@@ -279,14 +283,21 @@ and, apart from the port, uses a new section:
   no search.  gpsfeed then follows the receiver to the rate it found and does not set it back: that is `ublox-init`'s job at
   the next boot.  Without `-a`, garbled data is reported once ("wrong baud rate? (see -a)"), and its own requests (the
   leap poll, the NAV-PVT request) are not sent while the data is garbled.
+* With `source = ubx`, gpsfeed leaves the receiver's NAV-PVT setting as it found it.  Before it enables NAV-PVT it asks the
+  receiver for the message's rate on the port it uses (UART1; USB for a `ttyACM` device), and on a clean exit (SIGTERM or
+  SIGINT, so `systemctl stop gpsfeed`) it puts the rate back: off if it was off, the old rate if it was on at another
+  rate, nothing if it was already once a second.  If the receiver does not answer the question, gpsfeed enables NAV-PVT
+  anyway and leaves it on at exit.  The setting is only held in the receiver's RAM, but a `gpsctl --save_config` run while
+  gpsfeed was running would otherwise have saved it.  After `kill -9`, a crash or a lost port nothing is put back (a
+  receiver reset clears it).  `-v` says what it found and what it did.
 * Nothing is sent without a valid fix.  If no sample has been sent for 10 s, it says so once (for example when RMC
   has been turned off in `gpsctl.conf`; ZDA is optional).  If the port hangs up it is reopened every 2 s.  If chrony is restarted it
   reports that sending failed, once, and carries on when the socket is back.
 * `-v` prints each sample, `-vv` also the leap data from the receiver and bad checksums.  `-B` is the baud rate (default:
   `baud rate` in `gpsctl.conf`, else 115200), `-a` finds the receiver's rate (see the next point; the unit uses `-a`), `-c` another config file, `-s` another socket,
-  `-V` prints the version and build details (the same four lines as `gpsctl -V`) and `-h` or `--help` lists the options;
-  every option also has a long form (`--baud`, `--config`, `--socket`, `--verbose`, `--version`, `--help`).
-* It must run as root: chrony's socket is `root:root` with mode 0755.  It does not catch SIGTERM; the default action ends it, which is fine for the service.
+  `-q` the query port (below), `-V` prints the version and build details (the same four lines as `gpsctl -V`) and `-h` or `--help` lists the options;
+  every option also has a long form (`--baud`, `--config`, `--query-port`, `--socket`, `--verbose`, `--version`, `--help`).
+* It must run as root: chrony's socket is `root:root` with mode 0755.  It catches SIGTERM and SIGINT and exits cleanly (removing the query port's link).
 * The C program was run by hand on a Raspberry Pi 5 with a u-blox M8Q (NMEA source, then UBX source); this Rust build has only run against fake receivers, where it matches the C program.  On the C program: chrony kept the PPS source selected
   (`#*`) with the `GPS` source reachable, restarting chrony for a few seconds was recovered, and the receiver answered the
   leap query (18 s, no leap second pending).  Not yet run: the systemd unit, a long run, a leap second, unplugging a real
@@ -305,6 +316,36 @@ To use it instead of gpsd (`gpsfeed.service` stops gpsd when it starts):
 
 `ublox-init` still runs first and configures the receiver as before.  To go back, `sudo systemctl disable --now gpsfeed`
 and re-enable `gpsd` (and `gpsd.socket`).
+
+#### Querying the receiver while gpsfeed runs
+gpsfeed holds the receiver's serial port, so `gpsctl` cannot open it while gpsfeed runs (it refuses, naming the process).
+With `query port = /run/gpsfeed.tty` in `[gpsfeed]` (or `gpsfeed -q /run/gpsfeed.tty`), gpsfeed also makes a pseudo-terminal
+there, and `gpsctl -Q` uses it:
+
+    gpsctl -Q fix           # the five query types all work: fix, satellites, hardware, config, version
+    gpsctl -vv -Q config    # -vv says "Using gpsfeed's query port ..."
+
+* When no `-p` is given and the query port exists and can be opened, `gpsctl` uses it and never touches the receiver's own port:
+  `-Q`, `-e` (echo, which only reads) and `--check_timing` go through it; the baud options (`-a -b -B -M -X -s`) are ignored with a warning when a query goes
+  with them (alone they are refused); and everything that would change the receiver (`-n --save_config
+  --reset --factory_reset --configure_for_timing --satellites`) is refused, with a message that says to stop gpsfeed
+  (`sudo systemctl stop gpsfeed`) or to give `-p /dev/ttyAMA0`.  An explicit `-p` goes to that port as always, so `ublox-init` at boot,
+  before gpsfeed has started and before its port exists, is unchanged.  If the query port cannot be opened (a stale link left by a
+  crash, or no permission), gpsctl says so on stderr and uses the receiver's own port.
+* gpsfeed sets `TIOCEXCL` on the receiver's port, so another program run as an ordinary user that opens it gets "Device or resource busy"
+  (as with gpsd); gpsctl's own check for another process holding the port can only see other users' processes when run as root.
+* Only read-only requests get through: UBX polls (NAV, MON, TIM and CFG requests, which change nothing).  Anything else
+  (a setting, a save, a reset, a baud rate change) is refused with a NAK, so `gpsctl -p /run/gpsfeed.tty --save_config` says
+  `received NAK (gpsfeed query port: only polls are allowed (refused 06-09))`.  Bytes that are not a valid UBX message are dropped.
+  `gpsctl --reset`, `--factory_reset` and the restart after a GNSS change listen for 0.2 s after sending, so that a refusal is
+  reported: a real receiver never acknowledges a reset, and the 0.2 s is added to those commands.
+* The port is `root:` the group of the receiver's own port (so whoever can use `/dev/ttyAMA0` can query), mode 0660;
+  `query group` in `[gpsfeed]` names another group.  gpsctl only accepts a query port that is a pty owned by root.
+* While nobody has the port open gpsfeed ignores it, and it keeps feeding chrony during a query.  Queries
+  are not answered while the receiver's port is down or garbled (gpsctl times out).  This is a prototype: if several
+  gpsctl processes query at once they see each other's replies.  gpsfeed removes the link when it stops on SIGTERM or SIGINT; after
+  a kill -9 the link is stale, and gpsctl finds the pty gone and uses the receiver's own port; gpsfeed makes the link afresh at its next start.  The C program's query port was tried on a Raspberry Pi 5 with an M8Q (all five queries, a
+  refused `--save_config`, `chronyc tracking` stayed at PPS with sub-microsecond offsets); the Rust one has only run against a fake receiver.
 
 ## Usage
 
@@ -326,7 +367,6 @@ and re-enable `gpsd` (and `gpsd.socket`).
     -B, --newbaud <baud rate>   change the U-Blox and host baud rates to the specified standard rate, from the rate given by -b or found by -a (with -a, that rate is also tried first); overrides "baud rate" in gpsctl.conf, which only --configure_for_timing applies
     -n, --nmea <yes/no>         configure whether the GPS sends NMEA data to the serial port (see "Yes or no values" below)
     -Q, --query <query type>    query the GPS for info (see "Query types" below)
-        --galileo               configure the GPS for Galileo Satellites
         --satellites            configure the GPS Satellites only
         --configure_for_timing  configure the GPS for maximum timing precision
         --check_timing          check that the GPS matches the timing settings in gpsctl.conf and has a valid, accurate time; exits with an error if not
@@ -464,7 +504,7 @@ always print the reason, even with `-q`.
 The file `/etc/gpsctl.conf` (or the file named by `GPSCTL_CONF`) is read for configuration options. It is optional.
 
 The `[gpsctl]` section determines which serial port gpsctl uses, the default verbosity, the default sync method and the range of baud rates that autobaud (`-a`) tries.
-The other sections are used by `--galileo`, `--satellites` and `--configure_for_timing`, and override the defaults
+The other sections are used by `--satellites` and `--configure_for_timing`, and override the defaults
 if present. Example configurations are in `etc/`: `gpsctl.conf` (the one below), `gpsctl.conf.loose` (Galileo,
 and should almost always get a fix), `gpsctl.conf.ublox` (the u-blox 8 defaults) and `gpsctl.conf.default`
 (the settings found after `--reset`).
@@ -590,7 +630,7 @@ An example which configures for Galileo satellites:
     User configurable delay = 0
 
 ## Status and testing
-See [docs/STATUS.md](docs/STATUS.md): 129 unit tests (104 for gpsctl, 25 for gpsfeed); a comparison against the real C program in 239 command-line
+See [docs/STATUS.md](docs/STATUS.md): 141 unit tests (109 for gpsctl, 32 for gpsfeed); a comparison against the real C program in 237 command-line
 scenarios (identical output and identical frames sent to a fake receiver); the main options run on a real u-blox M8
 (protocol 18) on a Raspberry Pi UART. Not yet run on real hardware: the cross-compile step of `build.sh`, the
 listen-first autobaud pass, UTC standards 5/8/9. The [Changelog](Changelog) includes the C program's history.
@@ -641,7 +681,7 @@ it matches ([gpsctl](https://github.com/philrandal/gpsctl)).
 
 `gpsctl -V` (or `--version`) also says when and for what the program was built, which helps when reporting a problem:
 
-    gpsctl version 2.5.0
+    gpsctl version 3.0.0
     built 2026-11-30 12:41:07 UTC
     architecture aarch64, 64-bit, little-endian
     compiler rustc 1.88.0
