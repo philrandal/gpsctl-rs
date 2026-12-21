@@ -73,6 +73,25 @@ impl Config {
         }
     }
 
+    /// getConfigBaud(): a whole number that is one of the standard rates, otherwise the default (with a warning).
+    pub fn baud(&self, key: &str, default: u32, warn: &mut Vec<String>) -> u32 {
+        let b = self.int(key, default as i64, 1, i32::MAX as i64, warn);
+        if crate::serial::VALID_BAUDS.contains(&(b as u32)) { b as u32 } else {
+            warn.push(format!("{key} = {b} is not a valid baud rate (4800, 9600, 19200, etc.); using the default ({default})"));
+            default
+        }
+    }
+
+    /// getConfigBaudOrNone(): 0 (or no entry) means no preference, anything else must be a standard rate; a bad value is
+    /// warned about and ignored (0).
+    pub fn baud_or_none(&self, key: &str, warn: &mut Vec<String>) -> u32 {
+        let b = self.int(key, 0, 0, i32::MAX as i64, warn);
+        if b != 0 && !crate::serial::VALID_BAUDS.contains(&(b as u32)) {
+            warn.push(format!("{key} = {b} is not a valid baud rate (4800, 9600, 19200, etc.); ignoring it"));
+            0
+        } else { b as u32 }
+    }
+
     /// getConfigChoice(): a setting written as a number or as one of a few names ("Stationary" for dynamic model 2).  A
     /// name is matched whole, ignoring case and spaces around it; `names` lists them, and the first `canonical` are the
     /// ones the warning mentions (the rest are other spellings that are accepted, the ones -Q config prints).  Text that

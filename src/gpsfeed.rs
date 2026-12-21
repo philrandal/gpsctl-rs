@@ -285,9 +285,11 @@ pub fn parse_args(args: &[String]) -> Parsed {
     // apply one option; None = carry on, Some = stop with this result
     fn apply(out: &mut Args, opt: char, value: Option<String>) -> Option<Parsed> {
         match opt {
-            'B' => match value.as_deref().and_then(|v| v.parse::<u32>().ok()) {
+            // the whole argument must be a number, and one of the standard rates (as gpsctl's -B requires)
+            'B' => match value.as_deref().and_then(|v| v.parse::<u32>().ok()).filter(|b| crate::serial::VALID_BAUDS.contains(b)) {
                 Some(b) => out.baud = Some(b),
-                None => return Some(Parsed::Usage(format!("gpsfeed: \"{}\" is not a baud rate", value.unwrap_or_default()))),
+                None => return Some(Parsed::Usage(format!(
+                    "gpsfeed: the specified baud rate (\"{}\") is not a valid one (4800, 9600, 19200, etc.)", value.unwrap_or_default()))),
             },
             'c' => out.conf = value,
             'q' => out.query = value,
@@ -1066,6 +1068,19 @@ mod tests {
         assert_eq!(args(&["--query-port=/run/f.tty"]), want("/run/f.tty"));
         assert_eq!(args(&["--query", "/run/f.tty"]), want("/run/f.tty"));
         assert!(matches!(args(&["-q"]), Parsed::Usage(_)));
+    }
+
+    #[test]
+    fn the_baud_rate_must_be_a_whole_number_and_a_standard_rate() {
+        for ok in ["4800", "9600", "115200", "921600", "+9600"] {
+            assert!(matches!(args(&["-B", ok]), Parsed::Run(_)), "{ok}");
+        }
+        for bad in ["abc", "57600x", "12345", "0", "-5", "", " 9600", "99999999999"] {
+            match args(&["-B", bad]) {
+                Parsed::Usage(m) => assert!(m.contains(&format!("the specified baud rate (\"{bad}\") is not a valid one")), "{m}"),
+                other => panic!("{bad:?} gave {other:?}"),
+            }
+        }
     }
 
     #[test]

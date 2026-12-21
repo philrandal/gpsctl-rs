@@ -122,15 +122,14 @@ fn run() -> i32 {
     let sock_path = sock_override.unwrap_or_else(|| cfg.get("gpsfeed:socket").unwrap_or("/var/run/chrony.clk.ttyAMA0.sock").to_string());
     let mut warn = Vec::new();
     // -B, else the rate gpsctl keeps the receiver at ("baud rate": 0 or no entry means no preference), else 115200
-    let baud: u32 = args.baud.unwrap_or_else(|| {
-        let b = cfg.int("gpsctl:baud rate", 0, 0, i32::MAX as i64, &mut warn) as u32;
-        if b != 0 && !gpsctl_rs::serial::VALID_BAUDS.contains(&b) {
-            warn.push(format!("gpsfeed: gpsctl:baud rate = {b} is not a valid baud rate (4800, 9600, 19200, etc.); ignoring it"));
-            115200
-        } else if b == 0 { 115200 } else { b }
-    });
-    let min_baud = cfg.int("gpsctl:autobaud minimum", 9600, 1, i32::MAX as i64, &mut warn) as u32;
-    let max_baud = cfg.int("gpsctl:autobaud maximum", 921_600, 1, i32::MAX as i64, &mut warn) as u32;
+    let baud: u32 = args.baud.unwrap_or_else(|| match cfg.baud_or_none("gpsctl:baud rate", &mut warn) { 0 => 115200, b => b });
+    let min_baud = cfg.baud("gpsctl:autobaud minimum", 9600, &mut warn);
+    let max_baud = cfg.baud("gpsctl:autobaud maximum", 921_600, &mut warn);
+    if autobaud && min_baud > max_baud {
+        for w in &warn { eprintln!("Warning: {w}"); }
+        eprintln!("gpsfeed: the minimum autobaud rate ({min_baud}) is above the maximum ({max_baud}): see [gpsctl] autobaud minimum and maximum");
+        return 1;
+    }
     let leap_enabled = cfg.bool("gpsfeed:leap", true, &mut warn);
     let source = cfg.get("gpsfeed:source").unwrap_or("nmea").to_string();
     let use_ubx = if source.eq_ignore_ascii_case("ubx") {
@@ -142,7 +141,8 @@ fn run() -> i32 {
         false
     };
     for w in &warn {
-        eprintln!("{w}");
+        // (the configuration readers' complaints are "Warning: ..."; gpsfeed's own begin with its name)
+        if w.starts_with("gpsfeed:") { eprintln!("{w}"); } else { eprintln!("Warning: {w}"); }
     }
 
     // the query port: -q, else [gpsfeed] query port (empty or missing: none)
