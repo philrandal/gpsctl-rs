@@ -95,7 +95,16 @@ fn run() -> i32 {
             return 2;
         }
     };
-    let conf_file = args.conf.unwrap_or_else(|| std::env::var("GPSCTL_CONF").unwrap_or_else(|_| "/etc/gpsctl.conf".to_string()));
+    let conf_file = args.conf.clone().unwrap_or_else(|| std::env::var("GPSCTL_CONF").unwrap_or_else(|_| "/etc/gpsctl.conf".to_string()));
+    if args.validate {
+        if args.baud.is_some() || args.socket.is_some() || args.query.is_some() || args.verbose > 0 || args.autobaud {
+            eprintln!("gpsfeed: --validate only checks the configuration file (-c names it), so it can't be used with other options");
+            return 2;
+        }
+        let (report, status) = gpsctl_rs::confcheck::validate_file(&conf_file, true);
+        print!("{report}");
+        return status;
+    }
     let sock_override = args.socket;
     let query_override = args.query;
     let verbose: u32 = args.verbose;

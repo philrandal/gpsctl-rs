@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Runs the C gpsctl and the Rust gpsctl with --validate on the same configuration files (the shipped ones and a set of
+broken ones made here) and checks that stdout and the exit status are identical.
+usage: compare_validate.py <c gpsctl> <rust gpsctl> [<c gpsfeed> <rust gpsfeed>]   (with the gpsfeed pair, gpsfeed --validate too)"""
+import glob, os, subprocess, sys, tempfile
+
+C, RUST = sys.argv[1], sys.argv[2]
+FEEDS = sys.argv[3:5] if len(sys.argv) >= 5 else None
+HERE = os.path.dirname(os.path.abspath(__file__))
+SHIPPED = sorted(glob.glob(os.path.join(HERE, "..", "etc", "gpsctl.conf*")))
+
+BASE = open(os.path.join(HERE, "..", "etc", "gpsctl.conf")).read()
+
+def swap(old, new, text=BASE):
+    assert old in text, old
+    return text.replace(old, new, 1)
+
+CASES = {
+    "empty": "",
+    "comments only": "; nothing here\n# or here\n",
+    "typo section": swap("[Galileo]", "[Galilei]"),
+    "typo key": swap("minimum channels=4", "minimun channels=4"),
+    "wrong section": swap("[Time Pulse]", "[Time Pulse]\nEnabled = yes"),
+    "duplicate": swap("[Time Pulse]", "[Time Pulse]\nRF group delay = 21"),
+    "duplicate triple": BASE + "\n[gpsctl]\nverbosity = 1\nverbosity = 2\n",
+    "entry before section": "top = 1\n" + BASE,
+    "bad bool": swap("enabled = true", "enabled = maybe"),
+    "bad int": swap("Antenna cable delay = 15 ; nanoseconds", "Antenna cable delay = 56 nanoseconds"),
+    "range": swap("Minimum elevation =            20", "Minimum elevation =            200"),
+    "bad double": swap("Position DoP mask =            10.0", "Position DoP mask =            0.5"),
+    "bad name": swap("Dynamic model =                Stationary", "Dynamic model =                Statonary"),
+    "bad baud": swap("baud rate = 115200", "baud rate = 115201"),
+    "baud range": swap("autobaud minimum = 9600", "autobaud minimum = 921600\nautobaud maximum = 9600"),
+    "channels": swap("maximum channels=16", "maximum channels=4"),
+    "nothing enabled": swap("enabled = yes", "enabled = no").replace("enabled = yes", "enabled = no"),
+    "beidou and glonass": BASE.replace("[Beidou]\nenabled = no", "[Beidou]\nenabled = yes"),
+    "pulse": swap("Locked pulse length = 500000", "Locked pulse length = 2000000"),
+    "feed nmea off": swap("RMC = on", "RMC = off").replace("source = ubx", "source = nmea"),
+    "feed nmea default": swap("RMC = on", "RMC = off").replace("source = ubx\n", ""),
+    "feed bad source": swap("source = ubx", "source = gpsd"),
+    "query port same": swap("query port = /run/gpsfeed.tty", "query port = /var/run/chrony.clk.ttyAMA0.sock"),
+    "relative paths": swap("port = /dev/ttyAMA0", "port = ttyAMA0").replace("socket = /var/run", "socket = var/run"),
+    "no sections": "x = 1\ny = 2\n",
+    "all nmea off": BASE.replace("RMC = on", "RMC = off").replace("ZDA = on", "ZDA = off").replace("source = ubx", "source = ubx"),
+    "old nmea version": swap("version = 4.1", "version = 2.3"),
+    "quoted": swap("sync method = ubx", 'sync method = "ubx"'),
+    "unknown only": "[nothing like]\nx = 1\n[gpsctl]\nverbosity = 0\n",
+}
+
+def run(binary, path, *extra):
+    r = subprocess.run([binary, f"--validate={path}", *extra], capture_output=True, text=True)
+    return r.stdout, r.returncode
+
+bad = 0
+total = 0
+with tempfile.TemporaryDirectory() as d:
+    files = [(os.path.basename(p), p) for p in SHIPPED]
+    for name, text in CASES.items():
+        p = os.path.join(d, name.replace(" ", "_") + ".conf")
+        open(p, "w").write(text)
+        files.append((name, p))
+    for name, p in files:
+        c, r = run(C, p), run(RUST, p)
+        if FEEDS:
+            fc = subprocess.run([FEEDS[0], "--validate", "-c", p], capture_output=True, text=True)
+            fr = subprocess.run([FEEDS[1], "--validate", "-c", p], capture_output=True, text=True)
+            total += 1
+            if (fc.stdout, fc.returncode) != (fr.stdout, fr.returncode):
+                bad += 1
+                print(f"DIFFERENT (gpsfeed): {name}\n--- C ---\n{fc.stdout}exit {fc.returncode}\n--- Rust ---\n{fr.stdout}exit {fr.returncode}")
+        total += 1
+        if c != r:
+            bad += 1
+            print(f"DIFFERENT: {name}\n--- C ---\n{c[0]}exit {c[1]}\n--- Rust ---\n{r[0]}exit {r[1]}")
+    # a missing file, and the option with another one
+    for extra in ([], ["-Q", "fix"], ["-v"], ["--check_timing"]):
+        c = subprocess.run([C, "--validate=/nonexistent", *extra], capture_output=True, text=True)
+        r = subprocess.run([RUST, "--validate=/nonexistent", *extra], capture_output=True, text=True)
+        if (c.stdout, c.returncode) != (r.stdout, r.returncode):
+            bad += 1
+            print(f"DIFFERENT with {extra}:\n C: {c.stdout!r} {c.stderr!r} {c.returncode}\n R: {r.stdout!r} {r.stderr!r} {r.returncode}")
+if FEEDS:
+    for extra in (["-v"], ["-a"], ["-B", "9600"], ["-s", "/x"]):
+        fc = subprocess.run([FEEDS[0], "--validate", *extra], capture_output=True, text=True)
+        fr = subprocess.run([FEEDS[1], "--validate", *extra], capture_output=True, text=True)
+        total += 1
+        if (fc.stdout, fc.stderr, fc.returncode) != (fr.stdout, fr.stderr, fr.returncode):
+            bad += 1
+            print(f"DIFFERENT gpsfeed --validate {extra}:\n C: {fc.stderr!r} {fc.returncode}\n R: {fr.stderr!r} {fr.returncode}")
+total += 4
+print(f"{total - bad}/{total} identical" if bad else f"all {total} identical")
+sys.exit(1 if bad else 0)

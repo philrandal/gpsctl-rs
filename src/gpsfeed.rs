@@ -245,6 +245,7 @@ pub struct Args {
     pub query: Option<String>,
     pub verbose: u32,
     pub autobaud: bool,
+    pub validate: bool,
 }
 
 pub const HELP: &str = "gpsfeed - feed chrony's SOCK refclock from a u-blox receiver, in place of gpsd
@@ -257,6 +258,8 @@ usage: gpsfeed [options]
   -B, --baud=RATE      serial rate of the receiver (default: \"baud rate\" in
                        gpsctl.conf, else 115200); with -a, the first rate tried
   -c, --config=FILE    configuration file (default $GPSCTL_CONF, else /etc/gpsctl.conf)
+      --validate       check the configuration file (see -c) as gpsfeed reads it, without touching the receiver: unknown, misspelt
+                       or repeated entries, missing entries, bad values; exits with 1 if there are errors.  Not to be used with other options
   -q, --query-port=PATH  make a pseudo-terminal, with a symlink at PATH, that gpsctl can use as its port to query the
                        receiver while gpsfeed runs: gpsctl -p PATH -Q fix.  Only UBX polls (read-only requests) get
                        through; anything else is refused.  Or [gpsfeed] query port in the configuration.  Its group is the
@@ -275,8 +278,8 @@ not with it: they would both want the port.
 /// getopt_long() in miniature: `-B 115200`, `-B115200`, `--baud 115200`, `--baud=115200`, clustered `-vv`, unique prefixes
 /// of the long names, and `--` to end the options.  Like getopt, the first `-h`, `-V` or bad option ends the parse.
 pub fn parse_args(args: &[String]) -> Parsed {
-    const LONG: [(&str, char, bool); 8] =
-        [("autobaud", 'a', false), ("baud", 'B', true), ("config", 'c', true), ("query-port", 'q', true), ("socket", 's', true), ("verbose", 'v', false), ("version", 'V', false), ("help", 'h', false)];
+    const LONG: [(&str, char, bool); 9] =
+        [("autobaud", 'a', false), ("baud", 'B', true), ("config", 'c', true), ("query-port", 'q', true), ("socket", 's', true), ("verbose", 'v', false), ("version", 'V', false), ("help", 'h', false), ("validate", '\0', false)];
     let mut out = Args::default();
     let mut it = args.iter();
     // apply one option; None = carry on, Some = stop with this result
@@ -290,6 +293,7 @@ pub fn parse_args(args: &[String]) -> Parsed {
             'q' => out.query = value,
             's' => out.socket = value,
             'a' => out.autobaud = true,
+            '\0' => out.validate = true,
             'v' => out.verbose += 1,
             'V' => return Some(Parsed::Version),
             _ => return Some(Parsed::Help),
@@ -1066,7 +1070,7 @@ mod tests {
 
     #[test]
     fn the_command_line_accepts_the_getopt_spellings() {
-        let want = Parsed::Run(Args { baud: Some(57600), conf: Some("/x.conf".into()), socket: Some("/s".into()), query: None, verbose: 2, autobaud: false });
+        let want = Parsed::Run(Args { baud: Some(57600), conf: Some("/x.conf".into()), socket: Some("/s".into()), query: None, verbose: 2, autobaud: false, validate: false });
         assert_eq!(args(&["-B", "57600", "-c", "/x.conf", "-s", "/s", "-v", "-v"]), want);
         assert_eq!(args(&["-B57600", "-c/x.conf", "-s/s", "-vv"]), want);
         assert_eq!(args(&["--baud=57600", "--config", "/x.conf", "--socket=/s", "--verbose", "-v"]), want);

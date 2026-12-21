@@ -94,7 +94,7 @@ fn wrap(outer: &str, mut cause: Chain) -> Chain {
 enum Arg { None, Optional, Required }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Id { Version, Usage, Help, Verbose, Quiet, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Satellites, Timing, CheckTiming, Save, Reset, Echo }
+enum Id { Version, Usage, Help, Verbose, Quiet, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Satellites, Timing, CheckTiming, Validate, Save, Reset, Echo }
 
 struct Def {
     id: Id,
@@ -111,7 +111,7 @@ const fn def(id: Id, max: u32, long: &'static str, short: char, arg: Arg, arg_na
 }
 
 // (the order matters: parsing, constraint checking and the actions all run in this order)
-const DEFS: [Def; 23] = [
+const DEFS: [Def; 24] = [
     def(Id::Version, 1, "version", 'V', Arg::None, "", "display the version of this program"),
     def(Id::Usage, 1, "usage", 'U', Arg::None, "", "display a short description of this program's usage"),
     def(Id::Help, 1, "help", '?', Arg::None, "", "display this help message"),
@@ -132,6 +132,7 @@ const DEFS: [Def; 23] = [
     def(Id::Satellites, 1, "satellites", '\0', Arg::None, "", "configure the GPS Satellites only"),
     def(Id::Timing, 1, "configure_for_timing", '\0', Arg::None, "", "configure the GPS for maximum timing precision"),
     def(Id::CheckTiming, 1, "check_timing", '\0', Arg::None, "", "check that the GPS matches the timing settings in gpsctl.conf and has a valid, accurate time; exits with an error if not"),
+    def(Id::Validate, 1, "validate", '\0', Arg::Optional, "file", "check a configuration file (default /etc/gpsctl.conf, or --validate=<file>) without using the receiver: reports unknown or misspelt sections and entries, entries that are missing or given twice, bad values and settings that contradict each other; exits with an error if there are errors"),
     def(Id::Save, 1, "save_config", '\0', Arg::None, "", "save the GPS configuration to battery-backed RAM, and to flash, EEPROM and SPI flash if the module has them"),
     def(Id::Reset, 1, "reset", '\0', Arg::None, "", "reset the GPS"),
     def(Id::Echo, 1, "echo", 'e', Arg::Optional, "seconds", "echo human-readable GPS data to stdout for the given time (0 or unspecified means forever)"),
@@ -360,6 +361,8 @@ struct ClientData {
     shared_port: bool,
     ubx_synchronized: bool,
     nmea_applied: bool,
+    validate: Option<String>, // --validate: the file to check (nothing else is done)
+    exit_status: i32,
 }
 
 fn parse_msg(def: usize, msg: String) -> Chain {
@@ -1000,7 +1003,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut s = Session {
         cd: ClientData {
             verbosity, sync_method, port: None, baud: 0, min_baud, max_baud, new_baud: 0, config_baud: config_baud_rate, nmea, json: false, echo_seconds: 0,
-            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false,
+            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, validate: None, exit_status: 0,
         },
         cfg,
         u: None,
@@ -1008,7 +1011,7 @@ pub fn run(args: &[String]) -> i32 {
 
     let result = process(&mut s, args);
     let status = match result {
-        Ok(()) => 0,
+        Ok(()) => s.cd.exit_status,
         Err(chain) => {
             match s.cd.verbosity {
                 0 | 1 => print_chain(&chain, false),
@@ -1119,6 +1122,12 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                             wrap(&format!("device \"{a}\" is not a terminal"), one(e))));
                     }
                 }
+                Id::Validate => {
+                    s.cd.validate = Some(match arg {
+                        Some(a) if !a.is_empty() => a.to_string(),
+                        _ => std::env::var("GPSCTL_CONF").unwrap_or_else(|_| "/etc/gpsctl.conf".to_string()),
+                    });
+                }
                 Id::Json => s.cd.json = true,
                 Id::SharedPort => s.cd.shared_port = true,
                 Id::Autobaud | Id::Sync => {
@@ -1186,6 +1195,17 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
             _ => None,
         };
         if let Some(m) = bad { return Err(constraint_error(m)); }
+    }
+    // --validate looks at a file and nothing else, so it can't go with any other option (they all want the receiver)...
+    if present(Id::Validate) {
+        if let Some(d) = DEFS.iter().find(|d| d.id != Id::Validate && present(d.id)) {
+            let name = if d.long.is_empty() { format!("-{}", d.short) } else { format!("--{}", d.long) };
+            return Err(constraint_error(&format!("--validate only checks the configuration file, so it can't be used with {name}")));
+        }
+        let (report, status) = crate::confcheck::validate_file(s.cd.validate.as_deref().unwrap_or(""), false);
+        print!("{report}");
+        s.cd.exit_status = status;
+        return Ok(());
     }
     // the autobaud range must not be empty; either end may come from gpsctl.conf or the command line, so say which...
     if present(Id::Autobaud) && s.cd.min_baud > s.cd.max_baud {

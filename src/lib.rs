@@ -16,6 +16,7 @@ pub mod nav_pvt;
 pub mod nav_sat;
 pub mod cfg_nmea;
 pub mod config;
+pub mod confcheck;
 pub mod cfg_cfg;
 pub mod cfg_tp5;
 pub mod cfg_nav5_cfg;
