@@ -169,6 +169,25 @@ fn nearest_key(lsection: &str, lkey: &str) -> Option<usize> {
     best
 }
 
+/// The nearest of some names to what was written (ignoring case and spaces around it), or None if none is near.
+fn nearest_name(text: &str, names: &[&'static str]) -> Option<&'static str> {
+    let t = text.trim().to_ascii_lowercase();
+    let (mut best, mut bestd) = (None, 99);
+    for &n in names {
+        let l = n.to_ascii_lowercase();
+        let d = distance(&t, &l);
+        if d < bestd && near(d, &l) { bestd = d; best = Some(n); }
+    }
+    best
+}
+
+// The names that the settings written as a number or a name may be written as (as cfg_nav5_cfg and the config readers have them)
+const SYNC_NAMES: [&str; 3] = ["ascii", "nmea", "ubx"];
+const DYN_NAMES: [&str; 10] = ["Portable", "Stationary", "Pedestrian", "Automotive", "Sea", "Air1G", "Air2G", "Air4G", "Watch", "Bike"];
+const FIX_NAMES: [&str; 3] = ["2D only", "3D only", "Auto 2D/3D"];
+const UTC_NAMES: [&str; 4] = ["Auto", "USNO", "GLONASS", "BeiDou"];
+const SOURCE_NAMES: [&str; 2] = ["nmea", "ubx"];
+
 fn find_entry(lsection: &str, lkey: &str) -> Option<usize> {
     TABLE.iter().position(|t| t.section.eq_ignore_ascii_case(lsection) && t.key.eq_ignore_ascii_case(lkey))
 }
@@ -299,7 +318,10 @@ impl<'a> Checker<'a> {
             }
             Ty::Source => {
                 if !text.eq_ignore_ascii_case("nmea") && !text.eq_ignore_ascii_case("ubx") {
-                    self.say(Level::Error, line, &name, format!("\"{text}\" is not nmea or ubx; gpsfeed would use nmea"));
+                    match nearest_name(&text, &SOURCE_NAMES) {
+                        Some(g) => self.say(Level::Error, line, &name, format!("\"{text}\" is not nmea or ubx; gpsfeed would use nmea; did you mean \"{g}\"?")),
+                        None => self.say(Level::Error, line, &name, format!("\"{text}\" is not nmea or ubx; gpsfeed would use nmea")),
+                    }
                     self.values[i].1 = true;
                 }
             }
@@ -316,7 +338,20 @@ impl<'a> Checker<'a> {
                     // the readers' message begins with the key and " = "; the report says that part itself...
                     let m = w.strip_prefix(&key).unwrap_or(&w);
                     let m = m.strip_prefix(" = ").unwrap_or(m);
-                    self.say(Level::Error, line, &name, format!("value {}", m.trim_end()));
+                    // a name that is nearly right?  (only for the settings that take names, and when it is not a number)
+                    let guess = if crate::config::strtol0(&text).is_none() {
+                        match t.ty {
+                            Ty::Sync => nearest_name(&text, &SYNC_NAMES),
+                            Ty::DynModel => nearest_name(&text, &DYN_NAMES),
+                            Ty::FixMode => nearest_name(&text, &FIX_NAMES),
+                            Ty::Utc => nearest_name(&text, &UTC_NAMES),
+                            _ => None,
+                        }
+                    } else { None };
+                    match guess {
+                        Some(g) => self.say(Level::Error, line, &name, format!("value {}; did you mean \"{g}\"?", m.trim_end())),
+                        None => self.say(Level::Error, line, &name, format!("value {}", m.trim_end())),
+                    }
                 }
             }
         }
@@ -606,6 +641,15 @@ mod tests {
         assert!(report.contains("line 2: [Time Pulse] Antenna cable delay: value \"56 nanoseconds\" is not a whole number; using the default (56)"), "{report}");
         assert!(report.contains("line 4: [GPS] minimum channels: 20 is above maximum channels (16)"), "{report}");
         assert_eq!(status, 1);
+    }
+
+    #[test]
+    fn a_misspelt_name_value_suggests_the_nearest() {
+        let (report, _) = check(&SHIPPED.replace("sync method = ubx", "sync method = ubbx").replace("Stationary", "Statonary"));
+        assert!(report.contains("sync method: value \"ubbx\" is not a number or a recognised name (use ascii, nmea, ubx); using the default (ubx); did you mean \"ubx\"?"), "{report}");
+        assert!(report.contains("did you mean \"Stationary\"?"), "{report}");
+        let (report, _) = check(&SHIPPED.replace("sync method = ubx", "sync method = zzzzzz"));
+        assert!(!report.contains("did you mean"), "{report}");
     }
 
     #[test]

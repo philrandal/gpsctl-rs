@@ -44,6 +44,14 @@ CASES = {
     "all nmea off": BASE.replace("RMC = on", "RMC = off").replace("ZDA = on", "ZDA = off").replace("source = ubx", "source = ubx"),
     "old nmea version": swap("version = 4.1", "version = 2.3"),
     "quoted": swap("sync method = ubx", 'sync method = "ubx"'),
+    "name typo sync": swap("sync method = ubx", "sync method = ubbx"),
+    "name typo dynamic model": swap("Stationary", "Statonary"),
+    "name typo fix mode": swap("3D only", "3d onyl"),
+    "name typo utc": swap("UTC standard =                 USNO", "UTC standard =                 USNOO"),
+    "name typo source": swap("source = ubx", "source = ubxx"),
+    "name far off": swap("sync method = ubx", "sync method = zzzzzz"),
+    "name case and spaces": swap("sync method = ubx", "sync method =   UBX  "),
+    "name number bad": swap("sync method = ubx", "sync method = 7"),
     "unknown only": "[nothing like]\nx = 1\n[gpsctl]\nverbosity = 0\n",
 }
 
