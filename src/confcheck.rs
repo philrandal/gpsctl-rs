@@ -158,6 +158,18 @@ fn nearest_section(lsection: &str) -> Option<&'static str> {
     best
 }
 
+/// For a section whose name is nothing like a real one: the one section that has more than half of its entries, if any.
+fn section_by_entries(keys: &[&str]) -> Option<&'static str> {
+    let (mut best, mut bestn, mut tie, mut previous) = (None, 0, false, "");
+    for t in TABLE.iter() {
+        if t.section == previous { continue; }       // (the table is grouped by section)
+        previous = t.section;
+        let n = keys.iter().filter(|k| find_entry(&t.section.to_ascii_lowercase(), k).is_some()).count();
+        if n > bestn { (best, bestn, tie) = (Some(t.section), n, false); } else if n == bestn { tie = true; }
+    }
+    best.filter(|_| !tie && bestn * 2 > keys.len())
+}
+
 fn nearest_key(lsection: &str, lkey: &str) -> Option<usize> {
     let (mut best, mut bestd) = (None, 99);
     for (i, t) in TABLE.iter().enumerate() {
@@ -371,10 +383,12 @@ impl<'a> Checker<'a> {
             let what = if count == 1 { "y is" } else { "ies are" };
             let place = format!("[{}]", self.raw_name(&l, None));
             let line = self.line_of_section(&l);
-            match nearest_section(&l) {
+            let by_name = nearest_section(&l);
+            let going = if by_name.is_none() { "going by its entries, " } else { "" };
+            match by_name.or_else(|| section_by_entries(&keys)) {
                 Some(n) => {
                     let already = self.line_of_section(&n.to_ascii_lowercase());
-                    let mut text = format!("unknown section, so its {count} entr{what} ignored; did you mean [{n}]?");
+                    let mut text = format!("unknown section, so its {count} entr{what} ignored; {going}did you mean [{n}]?");
                     if already != 0 {
                         text += &format!(" There is already a [{n}] section at line {already}: move any of these that you want into it");
                     }
@@ -642,6 +656,15 @@ mod tests {
         assert!(report.contains("[Galilei]: unknown section, so its 3 entries are ignored; did you mean [Galileo]?"), "{report}");
         assert_eq!(status, 1);
         assert!(report.contains("[Galileo]: section is missing"), "{report}");
+    }
+
+    #[test]
+    fn a_section_with_an_unlike_name_is_guessed_from_its_entries() {
+        let (report, _) = check("[gps control]\nport = /dev/ttyAMA0\nsync method = ubx\n");
+        assert!(report.contains("going by its entries, did you mean [gpsctl]?"), "{report}");
+        // "enabled" is in several sections, so there is nothing to choose between them
+        let (report, _) = check("[zzzzzzzzzzzz]\nenabled = yes\n");
+        assert!(!report.contains("did you mean"), "{report}");
     }
 
     #[test]

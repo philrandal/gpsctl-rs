@@ -62,6 +62,10 @@ CASES = {
     "no name before =": swap("[GPS]", "= 3\n[GPS]"),
     "continued line": swap("sync method = ubx", "sync method = \\\nubx"),
     "continued bad line": "[gpsctl]\nabc \\\ndef\n",
+    "unlike name, entries of one section": "[gps control]\nport = /dev/ttyAMA0\nsync method = ubx\nverbosity = 0\n",
+    "unlike name, shared entries": "[zzzzzzzzzzzz]\nenabled = yes\n",
+    "unlike name, mostly unknown": "[zzzzzzzzzzzz]\nport = x\na = 1\nb = 2\n",
+    "unlike name beside real one": "[gpsctl]\nverbosity = 0\n[control things]\nsync method = ubx\n",
     "line too long": BASE + "\n; " + "x" * 2000 + "\n",
 }
 
