@@ -245,6 +245,8 @@ pub struct Args {
     pub query: Option<String>,
     pub verbose: u32,
     pub autobaud: bool,
+    pub validate: bool,
+    pub validate_file: Option<String>, // --validate=FILE
 }
 
 pub const HELP: &str = "gpsfeed - feed chrony's SOCK refclock from a u-blox receiver, in place of gpsd
@@ -257,6 +259,8 @@ usage: gpsfeed [options]
   -B, --baud=RATE      serial rate of the receiver (default: \"baud rate\" in
                        gpsctl.conf, else 115200); with -a, the first rate tried
   -c, --config=FILE    configuration file (default $GPSCTL_CONF, else /etc/gpsctl.conf)
+      --validate[=FILE]  check the configuration file (FILE, or see -c) as gpsfeed reads it, without touching the receiver: unknown, misspelt
+                       or repeated entries, missing entries, bad values; exits with 1 if there are errors.  Not to be used with other options
   -q, --query-port=PATH  make a pseudo-terminal, with a symlink at PATH, that gpsctl can use as its port to query the
                        receiver while gpsfeed runs: gpsctl -p PATH -Q fix.  Only UBX polls (read-only requests) get
                        through; anything else is refused.  Or [gpsfeed] query port in the configuration.  Its group is the
@@ -275,21 +279,29 @@ not with it: they would both want the port.
 /// getopt_long() in miniature: `-B 115200`, `-B115200`, `--baud 115200`, `--baud=115200`, clustered `-vv`, unique prefixes
 /// of the long names, and `--` to end the options.  Like getopt, the first `-h`, `-V` or bad option ends the parse.
 pub fn parse_args(args: &[String]) -> Parsed {
-    const LONG: [(&str, char, bool); 8] =
-        [("autobaud", 'a', false), ("baud", 'B', true), ("config", 'c', true), ("query-port", 'q', true), ("socket", 's', true), ("verbose", 'v', false), ("version", 'V', false), ("help", 'h', false)];
+    const LONG: [(&str, char, bool); 9] =
+        [("autobaud", 'a', false), ("baud", 'B', true), ("config", 'c', true), ("query-port", 'q', true), ("socket", 's', true), ("verbose", 'v', false), ("version", 'V', false), ("help", 'h', false), ("validate", '\0', false)];
     let mut out = Args::default();
     let mut it = args.iter();
     // apply one option; None = carry on, Some = stop with this result
     fn apply(out: &mut Args, opt: char, value: Option<String>) -> Option<Parsed> {
         match opt {
-            'B' => match value.as_deref().and_then(|v| v.parse::<u32>().ok()) {
+            // the whole argument must be a number, and one of the standard rates (as gpsctl's -B requires)
+            'B' => match value.as_deref().and_then(|v| v.parse::<u32>().ok()).filter(|b| crate::serial::VALID_BAUDS.contains(b)) {
                 Some(b) => out.baud = Some(b),
-                None => return Some(Parsed::Usage(format!("gpsfeed: \"{}\" is not a baud rate", value.unwrap_or_default()))),
+                None => return Some(Parsed::Usage(format!(
+                    "gpsfeed: the specified baud rate (\"{}\") is not a valid one (4800, 9600, 19200, etc.)", value.unwrap_or_default()))),
             },
             'c' => out.conf = value,
             'q' => out.query = value,
             's' => out.socket = value,
             'a' => out.autobaud = true,
+            '\0' => {
+                out.validate = true;
+                if let Some(file) = value.filter(|f| !f.is_empty()) {
+                    out.validate_file = Some(file);
+                }
+            }
             'v' => out.verbose += 1,
             'V' => return Some(Parsed::Version),
             _ => return Some(Parsed::Help),
@@ -318,6 +330,8 @@ pub fn parse_args(args: &[String]) -> Parsed {
                     Some(v) => Some(v),
                     None => return Parsed::Usage(format!("gpsfeed: option '--{lname}' requires an argument")),
                 }
+            } else if opt == '\0' {
+                inline // --validate takes an argument only when it is attached
             } else if inline.is_some() {
                 return Parsed::Usage(format!("gpsfeed: option '--{lname}' doesn't allow an argument"));
             } else {
@@ -1065,8 +1079,21 @@ mod tests {
     }
 
     #[test]
+    fn the_baud_rate_must_be_a_whole_number_and_a_standard_rate() {
+        for ok in ["4800", "9600", "115200", "921600", "+9600"] {
+            assert!(matches!(args(&["-B", ok]), Parsed::Run(_)), "{ok}");
+        }
+        for bad in ["abc", "57600x", "12345", "0", "-5", "", " 9600", "99999999999"] {
+            match args(&["-B", bad]) {
+                Parsed::Usage(m) => assert!(m.contains(&format!("the specified baud rate (\"{bad}\") is not a valid one")), "{m}"),
+                other => panic!("{bad:?} gave {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn the_command_line_accepts_the_getopt_spellings() {
-        let want = Parsed::Run(Args { baud: Some(57600), conf: Some("/x.conf".into()), socket: Some("/s".into()), query: None, verbose: 2, autobaud: false });
+        let want = Parsed::Run(Args { baud: Some(57600), conf: Some("/x.conf".into()), socket: Some("/s".into()), query: None, verbose: 2, autobaud: false, validate: false, validate_file: None });
         assert_eq!(args(&["-B", "57600", "-c", "/x.conf", "-s", "/s", "-v", "-v"]), want);
         assert_eq!(args(&["-B57600", "-c/x.conf", "-s/s", "-vv"]), want);
         assert_eq!(args(&["--baud=57600", "--config", "/x.conf", "--socket=/s", "--verbose", "-v"]), want);

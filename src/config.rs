@@ -4,6 +4,52 @@
 
 use std::collections::HashMap;
 
+/// The file's lines as iniparser sees them: a trailing `\` joins a line to the next.  Each comes with the number of its
+/// last physical line.  The second value is the number of a line too long for iniparser, which reads no further.
+fn logical_lines(text: &str) -> (Vec<(usize, String)>, Option<usize>) {
+    let mut lines = Vec::new();
+    let mut held = String::new();
+    for (n, raw) in text.split_inclusive('\n').enumerate() {
+        if held.len() + raw.len() > 1023 && !(raw.len() + held.len() == 1024 && !raw.ends_with('\n')) {
+            return (lines, Some(n + 1));
+        }
+        held.push_str(raw.trim_end());
+        if held.ends_with('\\') {
+            held.pop();
+            continue;
+        }
+        lines.push((n + 1, std::mem::take(&mut held)));
+    }
+    (lines, None)
+}
+
+/// iniparser's rule: empty, a comment, `[section]` with nothing after it, or `name = value`.
+fn understood(line: &str) -> bool {
+    let w = line.trim();
+    w.is_empty() || w.starts_with(';') || w.starts_with('#') || (w.starts_with('[') && w.ends_with(']')) || w.find('=').is_some_and(|i| i > 0)
+}
+
+/// The lines that stop gpsctl and gpsfeed from reading the file at all.
+pub fn bad_lines(text: &str) -> Vec<(usize, String)> {
+    logical_lines(text).0.into_iter().filter(|(_, l)| !understood(l)).collect()
+}
+
+/// Whether the file can be read as a configuration file at all.
+pub fn is_readable_ini(text: &str) -> bool {
+    logical_lines(text).1.is_none() && bad_lines(text).is_empty()
+}
+
+/// Says on stderr, in iniparser's words, what is wrong with a file that can't be read.  False if something is.
+pub fn report_syntax_errors(path: &str, text: &str) -> bool {
+    for (n, line) in bad_lines(text) {
+        eprintln!("iniparser: syntax error in {path} ({n}):\n-> {line}");
+    }
+    if let Some(n) = logical_lines(text).1 {
+        eprintln!("iniparser: input line too long in {path} ({n})");
+    }
+    is_readable_ini(text)
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Config {
     map: HashMap<String, String>,
@@ -19,11 +65,11 @@ impl Config {
     pub fn parse_ini(text: &str) -> Config {
         let mut c = Config::new();
         let mut section = String::new();
-        for raw in text.lines() {
-            let line = raw.trim();
+        for (_, joined) in logical_lines(text).0 {
+            let line = joined.trim();
             if line.is_empty() || line.starts_with(';') || line.starts_with('#') { continue; }
-            if let Some(rest) = line.strip_prefix('[') {
-                if let Some(name) = rest.split_once(']') { section = name.0.trim().to_ascii_lowercase(); }
+            if let Some(name) = line.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+                section = name.trim().to_ascii_lowercase();
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -71,6 +117,25 @@ impl Config {
             }
             Some((v, false)) => v,
         }
+    }
+
+    /// getConfigBaud(): a whole number that is one of the standard rates, otherwise the default (with a warning).
+    pub fn baud(&self, key: &str, default: u32, warn: &mut Vec<String>) -> u32 {
+        let b = self.int(key, default as i64, 1, i32::MAX as i64, warn);
+        if crate::serial::VALID_BAUDS.contains(&(b as u32)) { b as u32 } else {
+            warn.push(format!("{key} = {b} is not a valid baud rate (4800, 9600, 19200, etc.); using the default ({default})"));
+            default
+        }
+    }
+
+    /// getConfigBaudOrNone(): 0 (or no entry) means no preference, anything else must be a standard rate; a bad value is
+    /// warned about and ignored (0).
+    pub fn baud_or_none(&self, key: &str, warn: &mut Vec<String>) -> u32 {
+        let b = self.int(key, 0, 0, i32::MAX as i64, warn);
+        if b != 0 && !crate::serial::VALID_BAUDS.contains(&(b as u32)) {
+            warn.push(format!("{key} = {b} is not a valid baud rate (4800, 9600, 19200, etc.); ignoring it"));
+            0
+        } else { b as u32 }
     }
 
     /// getConfigChoice(): a setting written as a number or as one of a few names ("Stationary" for dynamic model 2).  A

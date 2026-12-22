@@ -402,6 +402,11 @@ impl Transport for SttyPort {
     }
 }
 
+/// Whether $GPSCTL_TRACE asks for a trace of the serial traffic, by the C gpsctl's rule: set, not empty, not starting "0".
+pub fn tracing() -> bool {
+    std::env::var_os("GPSCTL_TRACE").is_some_and(|v| v.as_encoded_bytes().first().is_some_and(|&c| c != b'0'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

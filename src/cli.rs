@@ -2,7 +2,7 @@
 //! recovery when the serial port goes away.  `run(args)` returns the process exit status.
 //!
 //! Differences from the C program, on purpose:
-//! - extra environment variables: GPSCTL_CONF (config file, default /etc/gpsctl.conf) and GPSCTL_TRACE=1 (print every
+//! - extra environment variables: GPSCTL_CONF (config file if no -c, default /etc/gpsctl.conf) and GPSCTL_TRACE (any value not starting with 0: print every
 //!   byte sent and received to stderr);
 //! - a hung-up port is reopened and the action retried, as in C, except for --reset: a cold start can make the device
 //!   vanish by itself, and doing it twice would throw away what the receiver had just started to rebuild.
@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "3.0.2";
+pub const VERSION: &str = "3.1.0";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -94,7 +94,7 @@ fn wrap(outer: &str, mut cause: Chain) -> Chain {
 enum Arg { None, Optional, Required }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Id { Version, Usage, Help, Verbose, Quiet, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Satellites, Timing, CheckTiming, Save, Reset, Echo }
+enum Id { Version, Usage, Help, Verbose, Quiet, Config, Port, Json, SharedPort, Autobaud, Baud, MinBaud, MaxBaud, Sync, FactoryReset, NewBaud, Nmea, Query, Satellites, Timing, CheckTiming, Validate, Save, Reset, Echo }
 
 struct Def {
     id: Id,
@@ -111,12 +111,13 @@ const fn def(id: Id, max: u32, long: &'static str, short: char, arg: Arg, arg_na
 }
 
 // (the order matters: parsing, constraint checking and the actions all run in this order)
-const DEFS: [Def; 23] = [
+const DEFS: [Def; 25] = [
     def(Id::Version, 1, "version", 'V', Arg::None, "", "display the version of this program"),
     def(Id::Usage, 1, "usage", 'U', Arg::None, "", "display a short description of this program's usage"),
     def(Id::Help, 1, "help", '?', Arg::None, "", "display this help message"),
     def(Id::Verbose, 2, "verbose", 'v', Arg::None, "", "get verbose messages"),
     def(Id::Quiet, 1, "quiet", 'q', Arg::None, "", "suppress normal output"),
+    def(Id::Config, 1, "config", 'c', Arg::Required, "file", "configuration file (default $GPSCTL_CONF, else /etc/gpsctl.conf)"),
     def(Id::Port, 1, "port", 'p', Arg::Required, "device", "specify the port device (default is '/dev/serial0', or [gpsctl] port in gpsctl.conf); while gpsfeed is running, its query port ([gpsfeed] query port) is used instead, for -Q, -e and --check_timing only, unless -p is given"),
     def(Id::Json, 3, "json", 'j', Arg::None, "", "select JSON query output"),
     def(Id::SharedPort, 1, "shared_port", '\0', Arg::None, "", "allow use of a serial port that another process has open"),
@@ -132,6 +133,7 @@ const DEFS: [Def; 23] = [
     def(Id::Satellites, 1, "satellites", '\0', Arg::None, "", "configure the GPS Satellites only"),
     def(Id::Timing, 1, "configure_for_timing", '\0', Arg::None, "", "configure the GPS for maximum timing precision"),
     def(Id::CheckTiming, 1, "check_timing", '\0', Arg::None, "", "check that the GPS matches the timing settings in gpsctl.conf and has a valid, accurate time; exits with an error if not"),
+    def(Id::Validate, 1, "validate", '\0', Arg::Optional, "file", "check a configuration file (--validate=<file>, or the one gpsctl would read) without using the receiver: reports unknown or misspelt sections and entries, entries that are missing or given twice, bad values and settings that contradict each other; exits with an error if there are errors"),
     def(Id::Save, 1, "save_config", '\0', Arg::None, "", "save the GPS configuration to battery-backed RAM, and to flash, EEPROM and SPI flash if the module has them"),
     def(Id::Reset, 1, "reset", '\0', Arg::None, "", "reset the GPS"),
     def(Id::Echo, 1, "echo", 'e', Arg::Optional, "seconds", "echo human-readable GPS data to stdout for the given time (0 or unspecified means forever)"),
@@ -258,10 +260,10 @@ fn add_record(recs: &mut Vec<Record>, def: usize) -> Result<(), Chain> {
     Ok(())
 }
 
-/// Long options match by prefix (the first definition whose name starts the text wins), so "--port=x" and even
-/// "--portx" find "port"; whatever follows the name must then be "=argument".
+/// Long options match by prefix (the longest name that starts the text wins, so that "configure_for_timing" is not taken
+/// for "config"), so "--port=x" and even "--portx" find "port"; whatever follows the name must then be "=argument".
 fn find_long(text: &str) -> Option<usize> {
-    DEFS.iter().position(|d| !d.long.is_empty() && text.starts_with(d.long))
+    (0..DEFS.len()).filter(|&i| !DEFS[i].long.is_empty() && text.starts_with(DEFS[i].long)).max_by_key(|&i| DEFS[i].long.len())
 }
 
 /// Returns the option records and the first command-line word that option processing did not use (None if there is
@@ -360,6 +362,9 @@ struct ClientData {
     shared_port: bool,
     ubx_synchronized: bool,
     nmea_applied: bool,
+    validate: Option<String>, // --validate[=file]: nothing is done but check a file; empty if none was named with it
+    config: Option<String>,   // -c, --config
+    exit_status: i32,
 }
 
 fn parse_msg(def: usize, msg: String) -> Chain {
@@ -484,7 +489,7 @@ fn open_port(s: &mut Session) -> Result<(), String> {
     };
     let port_obj = SttyPort::open_shared(&port, baud).map_err(|e| format!("can't open \"{port}\": {e}"))?;
     if v2!(s) { println!("Serial port (\"{port}\") open..."); }
-    let t: Box<dyn Transport> = if std::env::var("GPSCTL_TRACE").map_or(false, |v| v == "1") { Box::new(Traced::new(port_obj)) } else { Box::new(port_obj) };
+    let t: Box<dyn Transport> = if crate::serial::tracing() { Box::new(Traced::new(port_obj)) } else { Box::new(port_obj) };
     s.u = Some(Ubx::new(t));
     if v2!(s) { println!("Serial port open and configured..."); }
     Ok(())
@@ -949,18 +954,51 @@ fn constraint_error(msg: &str) -> Chain {
     wrap("command line options processing error during constraint phase: fatal error.", one(msg))
 }
 
-fn load_config() -> Option<Config> {
-    let path = std::env::var("GPSCTL_CONF").unwrap_or_else(|_| "/etc/gpsctl.conf".to_string());
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Some(Config::parse_ini(&text)),
-        Err(_) => None,
-    }
+/// The configuration file when no option names one: $GPSCTL_CONF, else /etc/gpsctl.conf.
+pub fn default_config_path() -> String {
+    std::env::var("GPSCTL_CONF").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "/etc/gpsctl.conf".to_string())
+}
+
+/// Reads the configuration.  A file that can't be read leaves the defaults, unless it was named with -c.  One with a line
+/// that isn't understood stops the program, as it does the C gpsctl (the Err is the exit status; the reason is printed).
+fn load_config(named: Option<&str>) -> Result<Config, i32> {
+    let path = named.map(str::to_string).unwrap_or_else(default_config_path);
+    // (bytes that are not UTF-8, a Latin-1 comment say, must not lose the whole file: the C gpsctl reads it)
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(_) if std::path::Path::new(&path).is_dir() => Vec::new(),
+        Err(e) => {
+            if named.is_none() { return Ok(Config::default()); }
+            eprintln!("Error: cannot read the configuration file \"{path}\" ({})", errno_text(&e));
+            return Err(1);
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if !crate::config::report_syntax_errors(&path, &text) { return Err(1); }
+    Ok(Config::parse_ini(&text))
 }
 
 /// Runs gpsctl with the given command line (args[0] is the program name); returns the exit status.
 pub fn run(args: &[String]) -> i32 {
     let mut warn = Vec::new();
-    let cfg = load_config().unwrap_or_default();
+    // Which configuration file?  It is loaded before the options are processed (they override it), so look ahead for -c.
+    // --validate reads its file itself, and must be able to say what is wrong with one that can't be loaded.
+    let (mut named, mut validating) = (None, false);
+    if let Ok((recs, _)) = parse_args(args) {
+        for r in &recs {
+            match DEFS[r.def].id {
+                Id::Config => named = r.arg.clone(),
+                Id::Validate => validating = true,
+                _ => {}
+            }
+        }
+    }
+    let cfg = if validating { Config::default() } else {
+        match load_config(named.as_deref()) {
+            Ok(c) => c,
+            Err(status) => return status,
+        }
+    };
     let verbosity = cfg.int("gpsctl:verbosity", 1, i32::MIN as i64, i32::MAX as i64, &mut warn) as i32;
     let sync_method = match cfg.choice("gpsctl:sync method", 3, 1, 3, &[("ascii", 1), ("nmea", 2), ("ubx", 3)], 3, &mut warn) {
         1 => SyncMethod::Ascii,
@@ -1000,7 +1038,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut s = Session {
         cd: ClientData {
             verbosity, sync_method, port: None, baud: 0, min_baud, max_baud, new_baud: 0, config_baud: config_baud_rate, nmea, json: false, echo_seconds: 0,
-            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false,
+            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, validate: None, config: None, exit_status: 0,
         },
         cfg,
         u: None,
@@ -1008,7 +1046,7 @@ pub fn run(args: &[String]) -> i32 {
 
     let result = process(&mut s, args);
     let status = match result {
-        Ok(()) => 0,
+        Ok(()) => s.cd.exit_status,
         Err(chain) => {
             match s.cd.verbosity {
                 0 | 1 => print_chain(&chain, false),
@@ -1119,6 +1157,8 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                             wrap(&format!("device \"{a}\" is not a terminal"), one(e))));
                     }
                 }
+                Id::Validate => s.cd.validate = Some(arg.unwrap_or("").to_string()),
+                Id::Config => s.cd.config = arg.map(str::to_string),
                 Id::Json => s.cd.json = true,
                 Id::SharedPort => s.cd.shared_port = true,
                 Id::Autobaud | Id::Sync => {
@@ -1186,6 +1226,22 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
             _ => None,
         };
         if let Some(m) = bad { return Err(constraint_error(m)); }
+    }
+    // --validate looks at a file and nothing else, so it can't go with any other option (they all want the receiver)...
+    if present(Id::Validate) {
+        if let Some(d) = DEFS.iter().find(|d| d.id != Id::Validate && d.id != Id::Config && present(d.id)) {
+            let name = if d.long.is_empty() { format!("-{}", d.short) } else { format!("--{}", d.long) };
+            return Err(constraint_error(&format!("--validate only checks the configuration file, so it can't be used with {name}")));
+        }
+        let file = s.cd.validate.clone().unwrap_or_default();
+        if !file.is_empty() && s.cd.config.as_ref().is_some_and(|c| *c != file) {
+            return Err(constraint_error("--validate=<file> and -c, --config name different files; give one of them"));
+        }
+        let path = if !file.is_empty() { file } else { s.cd.config.clone().unwrap_or_else(default_config_path) };
+        let (report, status) = crate::confcheck::validate_file(&path, false);
+        print!("{report}");
+        s.cd.exit_status = status;
+        return Ok(());
     }
     // the autobaud range must not be empty; either end may come from gpsctl.conf or the command line, so say which...
     if present(Id::Autobaud) && s.cd.min_baud > s.cd.max_baud {
@@ -1345,5 +1401,19 @@ mod sync_method_tests {
         for bad in ["", "a", "asc", "n", "u", "ub", "ubxx", "ubx ", "ASCII", "Ubx", "zz"] {
             assert_eq!(sync_method_from(bad), None, "{bad:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod option_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_option_is_not_taken_for_a_shorter_one_that_starts_it() {
+        let long = |text: &str| find_long(text).map(|d| DEFS[d].long);
+        assert_eq!(long("configure_for_timing"), Some("configure_for_timing"));
+        assert_eq!(long("config=/x"), Some("config"));
+        assert_eq!(long("portx"), Some("port"));
+        assert_eq!(long("conf"), None);
     }
 }
