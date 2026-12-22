@@ -96,7 +96,7 @@ static TABLE: [Entry; 67] = [
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Level { Error, Warning, Note }
+enum Level { Fatal, Error, Warning, Note }   // fatal: the program would stop or refuse to start; error: wrong, but it carries on (the message says what it does instead)
 
 struct Finding { level: Level, line: usize, text: String }
 
@@ -110,6 +110,7 @@ struct Checker<'a> {
     values: Vec<(bool, bool, f64)>,     // per table entry: present, bad, effective value
     covered: Vec<bool>,                 // an unknown entry looked like this one, so don't also say it is missing
     covered_sections: Vec<&'static str>,
+    fatals: usize,
     errors: usize,
     warnings: usize,
 }
@@ -230,7 +231,7 @@ impl<'a> Checker<'a> {
     }
 
     fn say(&mut self, level: Level, line: usize, place: &str, text: String) {
-        match level { Level::Error => self.errors += 1, Level::Warning => self.warnings += 1, Level::Note => {} }
+        match level { Level::Fatal => self.fatals += 1, Level::Error => self.errors += 1, Level::Warning => self.warnings += 1, Level::Note => {} }
         let text = if place.is_empty() { text } else { format!("{place}: {text}") };
         self.found.push(Finding { level, line, text });
     }
@@ -310,7 +311,7 @@ impl<'a> Checker<'a> {
                 if text.is_empty() {
                     if !t.optional { self.say(Level::Error, line, &name, "is empty".into()); }
                 } else if !text.starts_with('/') {
-                    self.say(Level::Error, line, &name, format!("\"{text}\" is not an absolute path"));
+                    self.say(Level::Error, line, &name, format!("\"{text}\" is not an absolute path; it would be used as written, relative to the directory the program runs in"));
                     self.values[i].1 = true;
                 } else if t.ty == Ty::DevicePath && !text.starts_with("/dev/") {
                     self.say(Level::Warning, line, &name, format!("\"{text}\" is not under /dev/, so it is not a serial port"));
@@ -453,7 +454,8 @@ impl<'a> Checker<'a> {
         for s in ["GPS", "SBAS", "Galileo", "Beidou", "IMES", "QZSS", "GLONASS"] {
             if gpsctl && self.ok(s, "minimum channels") && self.ok(s, "maximum channels") && self.v(s, "minimum channels") > self.v(s, "maximum channels") {
                 let (line, mn, mx) = (self.line_for(s, "minimum channels"), self.v(s, "minimum channels") as i64, self.v(s, "maximum channels") as i64);
-                self.say(Level::Error, line, &format!("[{s}] minimum channels"), format!("{mn} is above maximum channels ({mx})"));
+                self.say(Level::Error, line, &format!("[{s}] minimum channels"), format!("{mn} is above maximum channels ({mx}); the defaults ({:.0} and {:.0}) are used for both",
+                    TABLE[lookup(s, "minimum channels")].def, TABLE[lookup(s, "maximum channels")].def));
             }
         }
         let (gps, galileo) = (self.v("GPS", "enabled") != 0.0, self.v("Galileo", "enabled") != 0.0);
@@ -481,7 +483,7 @@ impl<'a> Checker<'a> {
         if self.ok("gpsctl", "autobaud minimum") && self.ok("gpsctl", "autobaud maximum") && self.v("gpsctl", "autobaud minimum") > self.v("gpsctl", "autobaud maximum") {
             let line = self.line_for("gpsctl", "autobaud minimum");
             let (mn, mx) = (self.v("gpsctl", "autobaud minimum"), self.v("gpsctl", "autobaud maximum"));
-            self.say(Level::Error, line, "[gpsctl] autobaud minimum", format!("{mn:.0} is above autobaud maximum ({mx:.0})"));
+            self.say(Level::Fatal, line, "[gpsctl] autobaud minimum", format!("{mn:.0} is above autobaud maximum ({mx:.0}); with -a, gpsctl and gpsfeed refuse to run"));
         }
         for k in ["C/No threshold", "Minimum satellite C/No"] {
             if gpsctl && self.ok("Navigation Engine", k) && self.v("Navigation Engine", k) > 60.0 {
@@ -555,8 +557,17 @@ pub fn validate(path: &str, text: &str, as_gpsfeed: bool) -> (String, i32) {
     let cfg = Config::parse_ini(text);
     let mut c = Checker {
         cfg: &cfg, for_feed: as_gpsfeed, lines: scan(text), found: Vec::new(), values: vec![(false, false, 0.0); TABLE.len()],
-        covered: vec![false; TABLE.len()], covered_sections: Vec::new(), errors: 0, warnings: 0,
+        covered: vec![false; TABLE.len()], covered_sections: Vec::new(), fatals: 0, errors: 0, warnings: 0,
     };
+    // Lines the reader can make nothing of.  (This gpsctl passes over them; the C gpsctl refuses to start.)
+    for (n, raw) in text.lines().enumerate() {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with(';') || l.starts_with('#') { continue; }
+        let understood = if let Some(rest) = l.strip_prefix('[') { rest.contains(']') } else { l.contains('=') };
+        if !understood {
+            c.say(Level::Error, n + 1, "", "not a \"name = value\" or \"[section]\" line, so it is ignored (the C gpsctl refuses to start with it)".to_string());
+        }
+    }
     for i in 0..TABLE.len() { c.check_value(i); }
     c.check_unknown();
     c.check_duplicates();
@@ -567,27 +578,33 @@ pub fn validate(path: &str, text: &str, as_gpsfeed: bool) -> (String, i32) {
     c.found.sort_by_key(|f| if f.line == 0 { usize::MAX } else { f.line });   // (stable: findings about no one line come last)
     for f in &c.found {
         let place = if f.line > 0 { format!("line {}: ", f.line) } else { String::new() };
-        let tag = match f.level { Level::Error => "error:", Level::Warning => "warning:", Level::Note => "note:" };
+        let tag = match f.level { Level::Fatal => "fatal:", Level::Error => "error:", Level::Warning => "warning:", Level::Note => "note:" };
         out.push_str(&format!("  {tag:<8} {place}{}\n", f.text));
     }
-    if c.errors == 0 && c.warnings == 0 {
+    if c.fatals == 0 && c.errors == 0 && c.warnings == 0 {
         out.push_str("  No problems found.\n");
     } else {
-        out.push_str(&format!("  {} error{}, {} warning{}\n", c.errors, if c.errors == 1 { "" } else { "s" }, c.warnings, if c.warnings == 1 { "" } else { "s" }));
+        let fatal = if c.fatals > 0 { format!("{} fatal, ", c.fatals) } else { String::new() };
+        out.push_str(&format!("  {fatal}{} error{}, {} warning{}\n", c.errors, if c.errors == 1 { "" } else { "s" }, c.warnings, if c.warnings == 1 { "" } else { "s" }));
     }
-    (out, i32::from(c.errors > 0))
+    (out, i32::from(c.fatals > 0 || c.errors > 0))
 }
 
 /// Reads the file and checks it.
 pub fn validate_file(path: &str, as_gpsfeed: bool) -> (String, i32) {
-    match std::fs::read_to_string(path) {
-        Ok(text) => validate(path, &text, as_gpsfeed),
-        Err(e) => {
-            eprintln!("iniparser: cannot open {path}");
-            (format!("Checking {path}{}\n  error:   cannot read it as a configuration file (is it there, readable, and are its lines like \"name = value\" or \"[section]\"?)\n", if as_gpsfeed { " as gpsfeed reads it" } else { "" }),
-             { let _ = e; 1 })
-        }
-    }
+    let head = format!("Checking {path}{}\n", if as_gpsfeed { " as gpsfeed reads it" } else { "" });
+    let why = match std::fs::metadata(path) {
+        Err(_) => "there is no such file",
+        Ok(m) if m.is_dir() => return (format!("{head}  error:   this is a directory, not a configuration file\n"), 1),
+        Ok(_) => match std::fs::read(path) {
+            Ok(bytes) => return validate(path, &String::from_utf8_lossy(&bytes), as_gpsfeed),
+            Err(_) => "it cannot be read (no permission?)",
+        },
+    };
+    // a file that isn't there, or can't be opened: gpsctl goes on with its defaults, but gpsfeed will not start
+    let body = if as_gpsfeed { format!("  fatal:   {why}; gpsfeed refuses to start without it\n") }
+               else { format!("  error:   {why}; gpsctl would run on its built-in defaults (gpsfeed refuses to start without it)\n") };
+    (format!("{head}{body}"), 1)
 }
 
 #[cfg(test)]
@@ -639,7 +656,7 @@ mod tests {
     fn bad_values_are_errors_and_say_what_is_wrong() {
         let (report, status) = check("[Time Pulse]\nAntenna cable delay = 56 nanoseconds\n[GPS]\nminimum channels = 20\nmaximum channels = 16\n");
         assert!(report.contains("line 2: [Time Pulse] Antenna cable delay: value \"56 nanoseconds\" is not a whole number; using the default (56)"), "{report}");
-        assert!(report.contains("line 4: [GPS] minimum channels: 20 is above maximum channels (16)"), "{report}");
+        assert!(report.contains("line 4: [GPS] minimum channels: 20 is above maximum channels (16); the defaults (8 and 16) are used for both"), "{report}");
         assert_eq!(status, 1);
     }
 
@@ -650,6 +667,29 @@ mod tests {
         assert!(report.contains("did you mean \"Stationary\"?"), "{report}");
         let (report, _) = check(&SHIPPED.replace("sync method = ubx", "sync method = zzzzzz"));
         assert!(!report.contains("did you mean"), "{report}");
+    }
+
+    #[test]
+    fn what_would_stop_the_program_is_fatal() {
+        let (report, status) = check("[gpsctl]\nautobaud minimum = 921600\nautobaud maximum = 9600\n");
+        assert!(report.contains("fatal:   line 2: [gpsctl] autobaud minimum: 921600 is above autobaud maximum (9600); with -a, gpsctl and gpsfeed refuse to run"), "{report}");
+        assert!(report.contains("1 fatal, 0 errors,"), "{report}");
+        assert_eq!(status, 1);
+        let (report, status) = validate_file("/nonexistent/gpsctl.conf", false);
+        assert!(report.contains("error:   there is no such file; gpsctl would run on its built-in defaults"), "{report}");
+        assert_eq!(status, 1);
+        let (report, _) = validate_file("/nonexistent/gpsctl.conf", true);
+        assert!(report.contains("fatal:   there is no such file; gpsfeed refuses to start without it"), "{report}");
+        let (report, _) = validate_file("/tmp", false);
+        assert!(report.contains("error:   this is a directory"), "{report}");
+    }
+
+    #[test]
+    fn a_line_that_is_neither_a_section_nor_an_entry_is_reported() {
+        let (report, status) = check("[gpsctl]\nthis line is garbage\n[GPS\n");
+        assert!(report.contains("line 2: not a \"name = value\" or \"[section]\" line, so it is ignored"), "{report}");
+        assert!(report.contains("line 3: not a"), "{report}");
+        assert_eq!(status, 1);
     }
 
     #[test]

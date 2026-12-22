@@ -52,6 +52,7 @@ CASES = {
     "name far off": swap("sync method = ubx", "sync method = zzzzzz"),
     "name case and spaces": swap("sync method = ubx", "sync method =   UBX  "),
     "name number bad": swap("sync method = ubx", "sync method = 7"),
+    "latin-1 comment": swap("[GPS]", "# caf\udce9\n[GPS]"),
     "unknown only": "[nothing like]\nx = 1\n[gpsctl]\nverbosity = 0\n",
 }
 
@@ -65,7 +66,7 @@ with tempfile.TemporaryDirectory() as d:
     files = [(os.path.basename(p), p) for p in SHIPPED]
     for name, text in CASES.items():
         p = os.path.join(d, name.replace(" ", "_") + ".conf")
-        open(p, "w").write(text)
+        open(p, "w", errors="surrogateescape").write(text)
         files.append((name, p))
     for name, p in files:
         c, r = run(C, p), run(RUST, p)
@@ -81,6 +82,13 @@ with tempfile.TemporaryDirectory() as d:
             bad += 1
             print(f"DIFFERENT: {name}\n--- C ---\n{c[0]}exit {c[1]}\n--- Rust ---\n{r[0]}exit {r[1]}")
     # a missing file, and the option with another one
+    # a directory in place of a file.  (A malformed line is meant to differ: the C gpsctl refuses it, the Rust one passes over it.)
+    for extra in (["--validate=/tmp"], ):
+        c, r = subprocess.run([C, *extra], capture_output=True, text=True), subprocess.run([RUST, *extra], capture_output=True, text=True)
+        if (c.stdout, c.returncode) != (r.stdout, r.returncode):
+            bad += 1
+            print(f"DIFFERENT {extra}:\n C: {c.stdout!r}\n R: {r.stdout!r}")
+    total += 1
     for extra in ([], ["-Q", "fix"], ["-v"], ["--check_timing"]):
         c = subprocess.run([C, "--validate=/nonexistent", *extra], capture_output=True, text=True)
         r = subprocess.run([RUST, "--validate=/nonexistent", *extra], capture_output=True, text=True)

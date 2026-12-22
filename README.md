@@ -527,7 +527,7 @@ anywhere, before or after editing it.  It reports, with the line number:
 * entries that are missing, which is only a warning, as the default is used.  The `[gpsfeed]` section is not asked for, as
   gpsctl does not use it (some systems never run gpsfeed), but what is there is checked.  `gpsfeed --validate` asks for it instead.
 
-It exits with 1 if there are errors (warnings alone give 0) and 0 otherwise.  It cannot be combined with other options.  Its
+It exits with 1 if there are errors (warnings alone give 0) and 0 otherwise.  A finding marked `fatal:` means the program would stop or refuse to run; `error:` means something is wrong but it carries on, and the line says what it does instead.  A line that is neither `[section]` nor `name = value` is where the two differ: the C gpsctl refuses to start, this one passes over the line, and `--validate` says so.  It cannot be combined with other options.  Its
 report is word for word the C gpsctl's (`c-golden/compare_validate.py` checks that on the shipped files and a set of broken ones).
 
 Yes/no values are decided by the first character (`y`, `t`, `1` or `on` for yes; `n`, `f`, `0` or `off` for no);
