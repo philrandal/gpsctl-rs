@@ -1,6 +1,6 @@
 [package]
 name = "gpsctl-rs"
-version = "3.0.2"
+version = "3.1.0"
 edition = "2021"
 description = "A std-only Rust port of gpsctl, a u-blox GPS control tool"
 license = "MIT"
