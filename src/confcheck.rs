@@ -109,7 +109,6 @@ struct Checker<'a> {
     found: Vec<Finding>,
     values: Vec<(bool, bool, f64)>,     // per table entry: present, bad, effective value
     covered: Vec<bool>,                 // an unknown entry looked like this one, so don't also say it is missing
-    covered_sections: Vec<&'static str>,
     fatals: usize,
     errors: usize,
     warnings: usize,
@@ -374,8 +373,12 @@ impl<'a> Checker<'a> {
             let line = self.line_of_section(&l);
             match nearest_section(&l) {
                 Some(n) => {
-                    self.covered_sections.push(n);
-                    self.say(Level::Error, line, &place, format!("unknown section, so its {count} entr{what} ignored; did you mean [{n}]?"));
+                    let already = self.line_of_section(&n.to_ascii_lowercase());
+                    let mut text = format!("unknown section, so its {count} entr{what} ignored; did you mean [{n}]?");
+                    if already != 0 {
+                        text += &format!(" There is already a [{n}] section at line {already}: move any of these that you want into it");
+                    }
+                    self.say(Level::Error, line, &place, text);
                 }
                 None => self.say(Level::Error, line, &place, format!("unknown section, so its {count} entr{what} ignored")),
             }
@@ -432,7 +435,6 @@ impl<'a> Checker<'a> {
             while end < TABLE.len() && TABLE[end].section == section { end += 1; }
             let group = i..end;
             i = end;
-            if self.covered_sections.iter().any(|s| s.eq_ignore_ascii_case(section)) { continue; }
             let missing: Vec<String> = group.filter(|&j| self.asked(&TABLE[j]) && !self.values[j].0 && !self.covered[j])
                 .map(|j| format!("{} ({})", TABLE[j].key, TABLE[j].def_text)).collect();
             let n = missing.len();
@@ -554,20 +556,25 @@ fn group_exists(name: &str) -> bool {
 /// Checks the configuration `text` (read from `path`, which is only named in the report).  Returns the report and the exit
 /// status: 0 if there is nothing wrong enough to stop at (warnings don't count), 1 if there are errors.
 pub fn validate(path: &str, text: &str, as_gpsfeed: bool) -> (String, i32) {
+    // a file with a line that isn't understood isn't read at all, so there is nothing else to check
+    if !crate::config::is_readable_ini(text) {
+        let mut out = format!("Checking {path}{}\n", if as_gpsfeed { " as gpsfeed reads it" } else { "" });
+        let bad = crate::config::bad_lines(text);
+        for (n, _) in &bad {
+            out.push_str(&format!("  fatal:   line {n}: not a \"name = value\" or \"[section]\" line (a comment can't follow a section); gpsctl and gpsfeed refuse to start with a file like that\n"));
+        }
+        if bad.is_empty() {
+            out.push_str("  fatal:   it cannot be read as a configuration file (a line too long?); gpsctl and gpsfeed refuse to start with a file like that\n");
+        } else {
+            out.push_str(&format!("  Nothing else is checked until {} put right.\n", if bad.len() == 1 { "that line is" } else { "those lines are" }));
+        }
+        return (out, 1);
+    }
     let cfg = Config::parse_ini(text);
     let mut c = Checker {
         cfg: &cfg, for_feed: as_gpsfeed, lines: scan(text), found: Vec::new(), values: vec![(false, false, 0.0); TABLE.len()],
-        covered: vec![false; TABLE.len()], covered_sections: Vec::new(), fatals: 0, errors: 0, warnings: 0,
+        covered: vec![false; TABLE.len()], fatals: 0, errors: 0, warnings: 0,
     };
-    // Lines the reader can make nothing of.  (This gpsctl passes over them; the C gpsctl refuses to start.)
-    for (n, raw) in text.lines().enumerate() {
-        let l = raw.trim();
-        if l.is_empty() || l.starts_with(';') || l.starts_with('#') { continue; }
-        let understood = if let Some(rest) = l.strip_prefix('[') { rest.contains(']') } else { l.contains('=') };
-        if !understood {
-            c.say(Level::Error, n + 1, "", "not a \"name = value\" or \"[section]\" line, so it is ignored (the C gpsctl refuses to start with it)".to_string());
-        }
-    }
     for i in 0..TABLE.len() { c.check_value(i); }
     c.check_unknown();
     c.check_duplicates();
@@ -634,7 +641,7 @@ mod tests {
         let (report, status) = check(&SHIPPED.replace("[Galileo]", "[Galilei]"));
         assert!(report.contains("[Galilei]: unknown section, so its 3 entries are ignored; did you mean [Galileo]?"), "{report}");
         assert_eq!(status, 1);
-        assert!(!report.contains("section is missing"), "{report}");
+        assert!(report.contains("[Galileo]: section is missing"), "{report}");
     }
 
     #[test]
@@ -687,7 +694,7 @@ mod tests {
     #[test]
     fn a_line_that_is_neither_a_section_nor_an_entry_is_reported() {
         let (report, status) = check("[gpsctl]\nthis line is garbage\n[GPS\n");
-        assert!(report.contains("line 2: not a \"name = value\" or \"[section]\" line, so it is ignored"), "{report}");
+        assert!(report.contains("fatal:   line 2: not a \"name = value\" or \"[section]\" line"), "{report}");
         assert!(report.contains("line 3: not a"), "{report}");
         assert_eq!(status, 1);
     }

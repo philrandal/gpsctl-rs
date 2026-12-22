@@ -4,7 +4,7 @@
 //! Configuration (gpsctl.conf; the file is /etc/gpsctl.conf, or $GPSCTL_CONF, or -c): `[gpsctl] port`, and
 //! `[gpsfeed] socket`, `leap` (yes/no), `source` (nmea or ubx).  Run it as root: chrony's socket is root-only.
 use gpsctl_rs::config::Config;
-use gpsctl_rs::cli::version_text_for;
+use gpsctl_rs::cli::{default_config_path, version_text_for};
 use gpsctl_rs::gpsfeed::{parse_args, pvt_rate, pvt_rate_poll, pvt_restore, rates_to_try, timels_poll, Arrival, Detector, Feed, Parsed, HELP};
 use gpsctl_rs::queryport::QueryPort;
 use gpsctl_rs::serial::{SttyPort, Transport};
@@ -33,6 +33,20 @@ fn catch_signals() {
     }
 }
 
+/// $GPSCTL_TRACE, as in the C gpsfeed: it traces the host's baud rate changes and receive buffer flushes (not the data).
+fn trace(event: &str) {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    if gpsctl_rs::serial::tracing() {
+        eprintln!("[{:8.3}] {event}", START.get_or_init(Instant::now).elapsed().as_secs_f64());
+    }
+}
+
+fn set_baud(serial: &mut SttyPort, baud: u32) -> Result<(), String> {
+    serial.set_baud(baud)?;
+    trace(&format!("set host baud {baud}"));
+    Ok(())
+}
+
 /// Sleeps `secs`, in 100 ms steps so that a signal ends it promptly.
 fn pause_s(secs: f64) {
     for _ in 0..(secs * 10.0) as u32 {
@@ -45,9 +59,10 @@ fn pause_s(secs: f64) {
 
 /// Listens at `baud` for up to `ms` and says whether a checksum-valid NMEA sentence or UBX frame came through.
 fn listen_at_rate(serial: &mut SttyPort, baud: u32, ms: u64) -> bool {
-    if serial.set_baud(baud).is_err() {
+    if set_baud(serial, baud).is_err() {
         return false;
     }
+    trace("flush receive buffer"); // (set_baud has done it)
     let mut det = Detector::new();
     let end = Instant::now() + Duration::from_millis(ms);
     while Instant::now() < end {
@@ -95,13 +110,17 @@ fn run() -> i32 {
             return 2;
         }
     };
-    let conf_file = args.conf.clone().unwrap_or_else(|| std::env::var("GPSCTL_CONF").unwrap_or_else(|_| "/etc/gpsctl.conf".to_string()));
+    let conf_file = args.conf.clone().unwrap_or_else(default_config_path);
     if args.validate {
         if args.baud.is_some() || args.socket.is_some() || args.query.is_some() || args.verbose > 0 || args.autobaud {
             eprintln!("gpsfeed: --validate only checks the configuration file (-c names it), so it can't be used with other options");
             return 2;
         }
-        let (report, status) = gpsctl_rs::confcheck::validate_file(&conf_file, true);
+        if args.validate_file.is_some() && args.conf.is_some() && args.validate_file != args.conf {
+            eprintln!("gpsfeed: --validate=<file> and -c, --config name different files; give one of them");
+            return 2;
+        }
+        let (report, status) = gpsctl_rs::confcheck::validate_file(args.validate_file.as_deref().unwrap_or(&conf_file), true);
         print!("{report}");
         return status;
     }
@@ -117,6 +136,10 @@ fn run() -> i32 {
             return 1;
         }
     };
+    if !gpsctl_rs::config::report_syntax_errors(&conf_file, &text) {
+        eprintln!("gpsfeed: cannot read {conf_file}");
+        return 1;
+    }
     let cfg = Config::parse_ini(&text);
     let port = cfg.get("gpsctl:port").unwrap_or("/dev/serial0").to_string();
     let sock_path = sock_override.unwrap_or_else(|| cfg.get("gpsfeed:socket").unwrap_or("/var/run/chrony.clk.ttyAMA0.sock").to_string());
@@ -215,7 +238,7 @@ fn run() -> i32 {
                 }
                 None => {
                     eprintln!("gpsfeed: no receiver data found from {min_baud} to {max_baud} baud; staying at {cur_baud} baud");
-                    let _ = serial.set_baud(cur_baud);
+                    let _ = set_baud(&mut serial, cur_baud);
                 }
             }
         }
@@ -237,7 +260,7 @@ fn run() -> i32 {
                     }
                     None => {
                         eprintln!("gpsfeed: no receiver data found from {min_baud} to {max_baud} baud; staying at {cur_baud} baud, trying again in 60 s");
-                        let _ = serial.set_baud(cur_baud);
+                        let _ = set_baud(&mut serial, cur_baud);
                         next_sweep = mono() + 60.0;
                     }
                 }

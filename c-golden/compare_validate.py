@@ -54,6 +54,15 @@ CASES = {
     "name number bad": swap("sync method = ubx", "sync method = 7"),
     "latin-1 comment": swap("[GPS]", "# caf\udce9\n[GPS]"),
     "unknown only": "[nothing like]\nx = 1\n[gpsctl]\nverbosity = 0\n",
+    "misspelt section, no real one": "[gps ctl]\nport = /dev/ttyAMA0\n",
+    "misspelt section after real one": "[gpsctl]\nverbosity = 0\n[gps ctl]\nport = /dev/ttyAMA0\n",
+    "misspelt section before real one": "[gps ctl]\nport = /dev/ttyAMA0\n[gpsctl]\nverbosity = 0\n",
+    "comment after section": swap("[GPS]", "[GPS] ; satellites"),
+    "two bad lines": "garbage\n" + BASE + "\nmore garbage\n",
+    "no name before =": swap("[GPS]", "= 3\n[GPS]"),
+    "continued line": swap("sync method = ubx", "sync method = \\\nubx"),
+    "continued bad line": "[gpsctl]\nabc \\\ndef\n",
+    "line too long": BASE + "\n; " + "x" * 2000 + "\n",
 }
 
 def run(binary, path, *extra):
@@ -81,8 +90,7 @@ with tempfile.TemporaryDirectory() as d:
         if c != r:
             bad += 1
             print(f"DIFFERENT: {name}\n--- C ---\n{c[0]}exit {c[1]}\n--- Rust ---\n{r[0]}exit {r[1]}")
-    # a missing file, and the option with another one
-    # a directory in place of a file.  (A malformed line is meant to differ: the C gpsctl refuses it, the Rust one passes over it.)
+    # a directory in place of a file
     for extra in (["--validate=/tmp"], ):
         c, r = subprocess.run([C, *extra], capture_output=True, text=True), subprocess.run([RUST, *extra], capture_output=True, text=True)
         if (c.stdout, c.returncode) != (r.stdout, r.returncode):
@@ -95,6 +103,30 @@ with tempfile.TemporaryDirectory() as d:
         if (c.stdout, c.returncode) != (r.stdout, r.returncode):
             bad += 1
             print(f"DIFFERENT with {extra}:\n C: {c.stdout!r} {c.stderr!r} {c.returncode}\n R: {r.stdout!r} {r.stderr!r} {r.returncode}")
+# how the file is chosen (-c, $GPSCTL_CONF, --validate=<file>), and what a file that can't be read does to a real run
+with tempfile.TemporaryDirectory() as d:
+    one, two, broken = (os.path.join(d, n) for n in ("one.conf", "two.conf", "broken.conf"))
+    open(one, "w").write(BASE)
+    open(two, "w").write("[gpsctl]\nverbosity = 0\n")
+    open(broken, "w").write("[gpsctl] ; x\njunk\n")
+    COMMON = [(["--validate", "-c", one], None), (["--validate", f"--config={one}"], None), (["--validate"], one),
+              ([f"--validate={two}"], one), (["--validate", "-c", two], one), ([f"--validate={one}", "-c", one], None),
+              ([f"--validate={one}", "-c", two], None), ([f"--validate={two}"], broken), (["--validate"], broken)]
+    CTL = [(["-Q", "fix"], broken), (["-c", broken, "-Q", "fix"], None), (["-c", "/nonexistent", "-Q", "fix"], None),
+           (["-c", one, "-p", "/dev/null", "--configure_for_timing"], None), (["-p", "/dev/null", "--configure_for_timing"], None)]
+    FEED = [([], broken), (["-c", broken], None)]
+    pairs = [((C, RUST), COMMON + CTL)] + ([((FEEDS[0], FEEDS[1]), COMMON + FEED)] if FEEDS else [])
+    for (cbin, rbin), cases in pairs:
+        for args, env in cases:
+            e = dict(os.environ, **({"GPSCTL_CONF": env} if env else {}))
+            c = subprocess.run([cbin, *args], capture_output=True, text=True, env=e, timeout=30)
+            r = subprocess.run([rbin, *args], capture_output=True, text=True, env=e, timeout=30)
+            total += 1
+            # (stderr too, except while validating: there the C library adds its own complaints about an unreadable file)
+            errs = not any(a.startswith("--validate") for a in args) or not c.stdout
+            if (c.stdout, c.returncode) != (r.stdout, r.returncode) or (errs and c.stderr != r.stderr):
+                bad += 1
+                print(f"DIFFERENT {os.path.basename(cbin)} {args} GPSCTL_CONF={env}:\n C: {c.stdout!r} {c.stderr!r} {c.returncode}\n R: {r.stdout!r} {r.stderr!r} {r.returncode}")
 if FEEDS:
     for extra in (["-v"], ["-a"], ["-B", "9600"], ["-s", "/x"]):
         fc = subprocess.run([FEEDS[0], "--validate", *extra], capture_output=True, text=True)

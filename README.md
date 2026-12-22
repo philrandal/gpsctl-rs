@@ -104,8 +104,8 @@ compares them. `cargo test` itself needs none of this (the golden files are incl
 - Stop anything else using the port first (`sudo systemctl stop gpsd gpsd.socket`). A running gpsd answers the
   autobaud polls itself and gives a false result, so, like the C program, gpsctl refuses a port that another
   process holds (`--shared_port` overrides this).
-- Configuration is read from `/etc/gpsctl.conf` (see "Configuration file" below); the environment variable
-  `GPSCTL_CONF=/path` names a different file.
+- Configuration is read from `/etc/gpsctl.conf` (see "Configuration file" below); `-c` or the environment variable
+  `GPSCTL_CONF=/path` names a different file, as in the C program.
 - `GPSCTL_TRACE=1` prints every byte sent to and received from the serial port, with times, to stderr (for finding
   out what really happens on the port).
 - Run it by explicit path (`./gpsctl`) until you have installed it, in case another copy is earlier in `PATH`.
@@ -294,7 +294,7 @@ and, apart from the port, uses a new section:
   has been turned off in `gpsctl.conf`; ZDA is optional).  If the port hangs up it is reopened every 2 s.  If chrony is restarted it
   reports that sending failed, once, and carries on when the socket is back.
 * `-v` prints each sample, `-vv` also the leap data from the receiver and bad checksums.  `-B` is the baud rate (a standard one; anything else is refused) (default:
-  `baud rate` in `gpsctl.conf`, else 115200), `-a` finds the receiver's rate (see the next point; the unit uses `-a`), `-c` another config file, `--validate` checks the config file as gpsfeed reads it (its own `[gpsfeed]` entries and the few `[gpsctl]` ones it uses, with typos, repeats and bad values anywhere in the file) and exits without touching the receiver (see `gpsctl --validate`), `-s` another socket,
+  `baud rate` in `gpsctl.conf`, else 115200), `-a` finds the receiver's rate (see the next point; the unit uses `-a`), `-c` another config file (default `$GPSCTL_CONF`, else `/etc/gpsctl.conf`), `--validate[=file]` checks the config file as gpsfeed reads it (its own `[gpsfeed]` entries and the few `[gpsctl]` ones it uses, with typos, repeats and bad values anywhere in the file) and exits without touching the receiver (see `gpsctl --validate`), `-s` another socket,
   `-q` the query port (below), `-V` prints the version and build details (the same four lines as `gpsctl -V`) and `-h` or `--help` lists the options;
   every option also has a long form (`--baud`, `--config`, `--query-port`, `--socket`, `--verbose`, `--version`, `--help`).
 * It must run as root: chrony's socket is `root:root` with mode 0755.  It catches SIGTERM and SIGINT and exits cleanly (removing the query port's link).
@@ -356,6 +356,7 @@ there, and `gpsctl -Q` uses it:
     -?, --help                  display this help message
     -v, --verbose               get verbose messages (may repeat up to 2 times)
     -q, --quiet                 suppress normal output
+    -c, --config <file>         configuration file (default $GPSCTL_CONF, else /etc/gpsctl.conf)
     -p, --port <device>         specify the port device (default is '/dev/serial0')
     -j, --json                  select JSON query output (may repeat up to 3 times)
         --shared_port           allow use of a serial port that another process has open
@@ -370,7 +371,7 @@ there, and `gpsctl -Q` uses it:
         --satellites            configure the GPS Satellites only
         --configure_for_timing  configure the GPS for maximum timing precision
         --check_timing          check that the GPS matches the timing settings in gpsctl.conf and has a valid, accurate time; exits with an error if not
-        --validate[=file]       check a configuration file (default /etc/gpsctl.conf) without using the receiver; exits with an error if it has errors
+        --validate[=file]       check a configuration file (--validate=<file>, or the one gpsctl would read) without using the receiver; exits with an error if it has errors
         --save_config           save the GPS configuration to battery-backed RAM, and to flash, EEPROM and SPI flash if the module has them
         --reset                 reset the GPS
         --factory_reset=yes     restore the GPS to its factory defaults, erasing its saved configuration; the GPS goes back to 9600 baud
@@ -400,6 +401,7 @@ there, and `gpsctl -Q` uses it:
         Exactly the same as the preceding example, using short options.
 
     Environment:
+      GPSCTL_CONF=file  the configuration file, if -c is not given
       GPSCTL_TRACE=1  prints every byte sent to and received from the serial port, with times, to stderr
                       (for finding out what really happens on the port; unset or 0 turns it off)
 
@@ -502,7 +504,9 @@ Verbosity: with `-v` and `-vv` gpsctl says what it is doing (which baud rates it
 always print the reason, even with `-q`.
 
 ## Configuration file
-The file `/etc/gpsctl.conf` (or the file named by `GPSCTL_CONF`) is read for configuration options. It is optional.
+The file is the one named by `-c` (`--config`), else by the environment variable `GPSCTL_CONF`, else `/etc/gpsctl.conf`. A file named with `-c` must be readable; otherwise a missing file leaves gpsctl on its defaults (gpsfeed needs one).
+
+A line that is neither `[section]` nor `name = value` stops both gpsctl and gpsfeed, which print the line and exit. That includes a comment after a section header (`[GPS] ; satellites`); a comment after a value is fine.
 
 The `[gpsctl]` section determines which serial port gpsctl uses, the default verbosity, the default sync method and the range of baud rates that autobaud (`-a`) tries.
 The other sections are used by `--satellites` and `--configure_for_timing`, and override the defaults
@@ -515,7 +519,7 @@ its field allows, is reported on stderr and the default is used. Anything else o
 comment, which starts with ';' or '#' and runs to the end of the line, e.g.
 `Antenna cable delay = 56 ; nanoseconds`. (A value can therefore not contain ';' or '#'.)
 
-`gpsctl --validate` (or `--validate=<file>` for another file) checks the file without touching the receiver, so it can be run
+`gpsctl --validate` (or `--validate=<file>`, or `-c`, for another file) checks the file without touching the receiver, so it can be run
 anywhere, before or after editing it.  It reports, with the line number:
 * sections and entries that gpsctl does not read, which are otherwise ignored without a word (`[Galilei]` for `[Galileo]`,
   `Minimun elevation`), with the nearest real name;
@@ -527,7 +531,7 @@ anywhere, before or after editing it.  It reports, with the line number:
 * entries that are missing, which is only a warning, as the default is used.  The `[gpsfeed]` section is not asked for, as
   gpsctl does not use it (some systems never run gpsfeed), but what is there is checked.  `gpsfeed --validate` asks for it instead.
 
-It exits with 1 if there are errors (warnings alone give 0) and 0 otherwise.  A finding marked `fatal:` means the program would stop or refuse to run; `error:` means something is wrong but it carries on, and the line says what it does instead.  A line that is neither `[section]` nor `name = value` is where the two differ: the C gpsctl refuses to start, this one passes over the line, and `--validate` says so.  It cannot be combined with other options.  Its
+It exits with 1 if there are errors (warnings alone give 0) and 0 otherwise.  A finding marked `fatal:` means the program would stop or refuse to run; `error:` means something is wrong but it carries on, and the line says what it does instead.  It cannot be combined with other options, except `-c`.  Its
 report is word for word the C gpsctl's (`c-golden/compare_validate.py` checks that on the shipped files and a set of broken ones).
 
 Yes/no values are decided by the first character (`y`, `t`, `1` or `on` for yes; `n`, `f`, `0` or `off` for no);
