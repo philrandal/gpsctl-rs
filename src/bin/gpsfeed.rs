@@ -110,8 +110,8 @@ fn run() -> i32 {
     let verbose: u32 = args.verbose;
     let autobaud = args.autobaud;
 
-    let text = match std::fs::read_to_string(&conf_file) {
-        Ok(t) => t,
+    let text = match std::fs::read(&conf_file) {
+        Ok(t) => String::from_utf8_lossy(&t).into_owned(),
         Err(_) => {
             eprintln!("gpsfeed: cannot read {conf_file}");
             return 1;

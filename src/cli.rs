@@ -954,8 +954,9 @@ fn constraint_error(msg: &str) -> Chain {
 
 fn load_config() -> Option<Config> {
     let path = std::env::var("GPSCTL_CONF").unwrap_or_else(|_| "/etc/gpsctl.conf".to_string());
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Some(Config::parse_ini(&text)),
+    // (bytes that are not UTF-8, a Latin-1 comment say, must not lose the whole file: the C gpsctl reads it)
+    match std::fs::read(&path) {
+        Ok(bytes) => Some(Config::parse_ini(&String::from_utf8_lossy(&bytes))),
         Err(_) => None,
     }
 }
