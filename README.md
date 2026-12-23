@@ -347,6 +347,12 @@ there, and `gpsctl -Q` uses it:
   a kill -9 the link is stale, and gpsctl finds the pty gone and uses the receiver's own port; gpsfeed makes the link afresh at its next start.  The C program's query port was tried on a Raspberry Pi 5 with an M8Q (all five queries, a
   refused `--save_config`, `chronyc tracking` stayed at PPS with sub-microsecond offsets); the Rust one has only run against a fake receiver.
 
+### A web status page
+
+[gpsstatus](https://github.com/philrandal/gpsstatus) is a separate project: a small web page showing whether a
+chrony, gpsfeed and gpsctl time server is healthy, with graphs and a sky view. It reads the receiver through
+gpsfeed's query port.
+
 ## Usage
 
     Options for gpsctl:
