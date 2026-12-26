@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "3.1.0";
+pub const VERSION: &str = "3.1.1";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -1189,7 +1189,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                         "satellites" => Query::Satellites,
                         "config" => Query::Config,
                         "hardware" => Query::Hardware,
-                        _ => return Err(parse_msg(di, format!("the specified query type (\"{a}\") is not a valid query type"))),
+                        _ => return Err(parse_msg(di, format!("the specified query type (\"{a}\") is not a valid query type (use fix, version, satellites, config or hardware)"))),
                     };
                 }
                 Id::Echo => {
