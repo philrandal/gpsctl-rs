@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "3.1.2";
+pub const VERSION: &str = "3.1.3";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -362,7 +362,8 @@ struct ClientData {
     shared_port: bool,
     ubx_synchronized: bool,
     nmea_applied: bool,
-    feed_port: bool, // the port is gpsfeed's query port
+    nmea_given: bool, // -n was on the command line
+    feed_port: bool,  // the open port is gpsfeed's query port
     port_lock: Option<std::fs::File>, // held while gpsfeed's query port is in use
     validate: Option<String>, // --validate[=file]: nothing is done but check a file; empty if none was named with it
     config: Option<String>,   // -c, --config
@@ -510,6 +511,7 @@ fn open_port(s: &mut Session) -> Result<(), String> {
     let port = s.cd.port.clone().unwrap_or_default();
     // gpsfeed's query port is taken in turns; any other port must not be in use
     let query_port = is_query_port(s, &port);
+    s.cd.feed_port = query_port;
     s.cd.port_lock = None;
     if query_port {
         s.cd.port_lock = Some(lock_query_port(&port).map_err(|e| format!("can't open \"{port}\": {e}"))?);
@@ -558,7 +560,8 @@ fn sync_serial(s: &mut Session, method: SyncMethod) -> Result<bool, Chain> {
 fn apply_nmea_setting(s: &mut Session) -> Result<(), Chain> {
     if s.cd.nmea < 0 || s.cd.nmea > 1 || s.cd.nmea_applied { return Ok(()); }
     // gpsfeed's query port only passes polls, so the receiver's NMEA setting stays as it is...
-    if s.cd.feed_port {
+    // However the port was chosen, -p included; an explicit -n is still sent, and refused there...
+    if s.cd.feed_port && !s.cd.nmea_given {
         if s.cd.verbosity >= 3 { println!("Leaving the GPS's NMEA setting alone, as gpsfeed's query port is used..."); }
         return Ok(());
     }
@@ -1088,7 +1091,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut s = Session {
         cd: ClientData {
             verbosity, sync_method, port: None, baud: 0, min_baud, max_baud, new_baud: 0, config_baud: config_baud_rate, nmea, json: false, echo_seconds: 0,
-            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, feed_port: false, port_lock: None, validate: None, config: None, exit_status: 0,
+            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, nmea_given: false, feed_port: false, port_lock: None, validate: None, config: None, exit_status: 0,
         },
         cfg,
         u: None,
@@ -1262,6 +1265,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
     if let Some(extra) = first_unused {
         return Err(constraint_error(&format!("unexpected command-line argument \"{extra}\"")));
     }
+    s.cd.nmea_given = present(Id::Nmea);
     let feed = feed_port(s, &present)?;
     for (di, d) in DEFS.iter().enumerate() {
         if !recs.iter().any(|r| r.def == di) { continue; }
@@ -1308,7 +1312,6 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
     if s.cd.port.is_none() {
         if let Some(p) = feed {
             s.cd.port = Some(p.clone());
-            s.cd.feed_port = true;
             match open_port(s) {
                 Ok(()) => {
                     opened = true;
@@ -1318,7 +1321,6 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                 Err(e) => {
                     eprintln!("Note: gpsfeed's query port \"{p}\" could not be used ({e}); using the receiver's own port");
                     s.cd.port = None;
-                    s.cd.feed_port = false;
                 }
             }
         }
