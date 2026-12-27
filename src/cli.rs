@@ -480,7 +480,10 @@ fn is_query_port(s: &Session, port: &str) -> bool {
 /// Programs talking to gpsfeed's query port at the same time would read each other's replies, so each one locks it and
 /// the next waits its turn.  The lock goes when the file is closed.  A holder that never lets go (an echo, say) is only
 /// waited for so long, and then we carry on without the lock.
+/// It is tried every couple of milliseconds: a program run over and over leaves only a few between one run letting
+/// go and the next taking the lock, and a waiter that looks less often than that can miss every one.
 const QUERY_LOCK_WAIT_MS: u64 = 5000;
+const QUERY_LOCK_RETRY_MS: u64 = 2;
 fn lock_query_port(port: &str) -> Result<std::fs::File, String> {
     use std::os::fd::AsRawFd;
     extern "C" {
@@ -491,15 +494,14 @@ fn lock_query_port(port: &str) -> Result<std::fs::File, String> {
         let text = e.to_string();
         text.split(" (os error").next().unwrap_or(&text).to_string()
     })?;
-    let mut waited = 0;
+    let start = std::time::Instant::now();
     // SAFETY: the descriptor belongs to `file`, which outlives the call
     while unsafe { flock(file.as_raw_fd(), LOCK_EX_NB) } != 0 {
-        if waited >= QUERY_LOCK_WAIT_MS {
+        if start.elapsed().as_millis() >= u128::from(QUERY_LOCK_WAIT_MS) {
             eprintln!("Note: gpsfeed's query port \"{port}\" is still in use after {} s; carrying on anyway", QUERY_LOCK_WAIT_MS / 1000);
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        waited += 50;
+        std::thread::sleep(std::time::Duration::from_millis(QUERY_LOCK_RETRY_MS));
     }
     Ok(file)
 }
