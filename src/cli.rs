@@ -362,6 +362,7 @@ struct ClientData {
     shared_port: bool,
     ubx_synchronized: bool,
     nmea_applied: bool,
+    feed_port: bool, // the port is gpsfeed's query port
     validate: Option<String>, // --validate[=file]: nothing is done but check a file; empty if none was named with it
     config: Option<String>,   // -c, --config
     exit_status: i32,
@@ -514,6 +515,11 @@ fn sync_serial(s: &mut Session, method: SyncMethod) -> Result<bool, Chain> {
 /// applyNMEASetting(): the NMEA on/off setting from the config file or -n, once.
 fn apply_nmea_setting(s: &mut Session) -> Result<(), Chain> {
     if s.cd.nmea < 0 || s.cd.nmea > 1 || s.cd.nmea_applied { return Ok(()); }
+    // gpsfeed's query port only passes polls, so the receiver's NMEA setting stays as it is...
+    if s.cd.feed_port {
+        if s.cd.verbosity >= 3 { println!("Leaving the GPS's NMEA setting alone, as gpsfeed's query port is used..."); }
+        return Ok(());
+    }
     let on = s.cd.nmea == 1;
     let verbosity = s.cd.verbosity;
     commands::set_nmea_data_say(s.u.as_mut().unwrap(), on, &mut |level, text| {
@@ -1038,7 +1044,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut s = Session {
         cd: ClientData {
             verbosity, sync_method, port: None, baud: 0, min_baud, max_baud, new_baud: 0, config_baud: config_baud_rate, nmea, json: false, echo_seconds: 0,
-            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, validate: None, config: None, exit_status: 0,
+            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, feed_port: false, validate: None, config: None, exit_status: 0,
         },
         cfg,
         u: None,
@@ -1258,6 +1264,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
     if s.cd.port.is_none() {
         if let Some(p) = feed {
             s.cd.port = Some(p.clone());
+            s.cd.feed_port = true;
             match open_port(s) {
                 Ok(()) => {
                     opened = true;
@@ -1267,6 +1274,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                 Err(e) => {
                     eprintln!("Note: gpsfeed's query port \"{p}\" could not be used ({e}); using the receiver's own port");
                     s.cd.port = None;
+                    s.cd.feed_port = false;
                 }
             }
         }
