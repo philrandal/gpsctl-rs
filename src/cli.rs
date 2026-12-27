@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "3.1.2";
+pub const VERSION: &str = "3.1.3";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -362,7 +362,9 @@ struct ClientData {
     shared_port: bool,
     ubx_synchronized: bool,
     nmea_applied: bool,
-    feed_port: bool, // the port is gpsfeed's query port
+    nmea_given: bool, // -n was on the command line
+    feed_port: bool,  // the open port is gpsfeed's query port
+    port_lock: Option<std::fs::File>, // held while gpsfeed's query port is in use
     validate: Option<String>, // --validate[=file]: nothing is done but check a file; empty if none was named with it
     config: Option<String>,   // -c, --config
     exit_status: i32,
@@ -455,11 +457,11 @@ fn print_chain(chain: &Chain, include_caused: bool) {
     // printReturn(): the root cause first, as "Error: ...", then each outer message as "   Caused: ..."
     let mut it = chain.iter().rev();
     if let Some(root) = it.next() {
-        println!("Error: {root}");
+        eprintln!("Error: {root}");
     }
     if include_caused {
         for c in it {
-            println!("   Caused: {c}");
+            eprintln!("   Caused: {c}");
         }
     }
 }
@@ -470,9 +472,51 @@ fn current_baud(path: &str) -> Option<u32> {
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
+/// True if the given port is gpsfeed's query port ([gpsfeed] query port in gpsctl.conf), however it was named.
+fn is_query_port(s: &Session, port: &str) -> bool {
+    let Some(query) = s.cfg.get("gpsfeed:query port").filter(|p| !p.is_empty()) else { return false };
+    matches!((std::fs::canonicalize(port), std::fs::canonicalize(query)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Programs talking to gpsfeed's query port at the same time would read each other's replies, so each one locks it and
+/// the next waits its turn.  The lock goes when the file is closed.  A holder that never lets go (an echo, say) is only
+/// waited for so long, and then we carry on without the lock.
+/// It is tried every couple of milliseconds: a program run over and over leaves only a few between one run letting
+/// go and the next taking the lock, and a waiter that looks less often than that can miss every one.
+const QUERY_LOCK_WAIT_MS: u64 = 5000;
+const QUERY_LOCK_RETRY_MS: u64 = 2;
+fn lock_query_port(port: &str) -> Result<std::fs::File, String> {
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const LOCK_EX_NB: i32 = 2 | 4; // Linux values
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(port).map_err(|e| {
+        let text = e.to_string();
+        text.split(" (os error").next().unwrap_or(&text).to_string()
+    })?;
+    let start = std::time::Instant::now();
+    // SAFETY: the descriptor belongs to `file`, which outlives the call
+    while unsafe { flock(file.as_raw_fd(), LOCK_EX_NB) } != 0 {
+        if start.elapsed().as_millis() >= u128::from(QUERY_LOCK_WAIT_MS) {
+            eprintln!("Note: gpsfeed's query port \"{port}\" is still in use after {} s; carrying on anyway", QUERY_LOCK_WAIT_MS / 1000);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(QUERY_LOCK_RETRY_MS));
+    }
+    Ok(file)
+}
+
 fn open_port(s: &mut Session) -> Result<(), String> {
     let port = s.cd.port.clone().unwrap_or_default();
-    if !s.cd.shared_port {
+    // gpsfeed's query port is taken in turns; any other port must not be in use
+    let query_port = is_query_port(s, &port);
+    s.cd.feed_port = query_port;
+    s.cd.port_lock = None;
+    if query_port {
+        s.cd.port_lock = Some(lock_query_port(&port).map_err(|e| format!("can't open \"{port}\": {e}"))?);
+    }
+    if !s.cd.shared_port && !query_port {
         let others = other_users(&port);
         if !others.is_empty() {
             let list: Vec<String> = others.iter().map(|(p, n)| format!("{n} (pid {p})")).collect();
@@ -516,14 +560,17 @@ fn sync_serial(s: &mut Session, method: SyncMethod) -> Result<bool, Chain> {
 fn apply_nmea_setting(s: &mut Session) -> Result<(), Chain> {
     if s.cd.nmea < 0 || s.cd.nmea > 1 || s.cd.nmea_applied { return Ok(()); }
     // gpsfeed's query port only passes polls, so the receiver's NMEA setting stays as it is...
-    if s.cd.feed_port {
+    // However the port was chosen, -p included; an explicit -n is still sent, and refused there...
+    if s.cd.feed_port && !s.cd.nmea_given {
         if s.cd.verbosity >= 3 { println!("Leaving the GPS's NMEA setting alone, as gpsfeed's query port is used..."); }
         return Ok(());
     }
     let on = s.cd.nmea == 1;
     let verbosity = s.cd.verbosity;
     commands::set_nmea_data_say(s.u.as_mut().unwrap(), on, &mut |level, text| {
-        if verbosity >= level as i32 { println!("{text}"); }
+        if verbosity >= level as i32 {
+            if text.starts_with("Failed to") { eprintln!("{text}"); } else { println!("{text}"); }
+        }
     })
         .map_err(|e| wrap(&format!("failed to turn NMEA data {}", if on { "on" } else { "off" }), split_chain(&e)))?;
     s.cd.nmea_applied = true;
@@ -670,7 +717,7 @@ fn action_autobaud(s: &mut Session) -> Result<(), Chain> {
             .and_then(|b| cfg_prt::baud(&b).map_err(|e| format!("unexpected CFG-PRT message body size: {} bytes", e.got)));
         match reported {
             Err(e) => {
-                if v1!(s) { println!("Warning: could not confirm the detected baud rate with the receiver."); }
+                if v1!(s) { eprintln!("Warning: could not confirm the detected baud rate with the receiver."); }
                 if v2!(s) { print_chain(&split_chain(&e), true); }
             }
             Ok(r) => {
@@ -951,8 +998,8 @@ fn recover(s: &mut Session) -> Result<bool, Chain> {
 
 /// actionSetup() reports its problems itself and exits.
 fn die(msg: &str) -> ! {
-    println!("Error: {msg}");
     let _ = std::io::stdout().flush();
+    eprintln!("Error: {msg}");
     std::process::exit(1);
 }
 
@@ -1044,7 +1091,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut s = Session {
         cd: ClientData {
             verbosity, sync_method, port: None, baud: 0, min_baud, max_baud, new_baud: 0, config_baud: config_baud_rate, nmea, json: false, echo_seconds: 0,
-            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, feed_port: false, validate: None, config: None, exit_status: 0,
+            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, nmea_given: false, feed_port: false, port_lock: None, validate: None, config: None, exit_status: 0,
         },
         cfg,
         u: None,
@@ -1218,6 +1265,7 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
     if let Some(extra) = first_unused {
         return Err(constraint_error(&format!("unexpected command-line argument \"{extra}\"")));
     }
+    s.cd.nmea_given = present(Id::Nmea);
     let feed = feed_port(s, &present)?;
     for (di, d) in DEFS.iter().enumerate() {
         if !recs.iter().any(|r| r.def == di) { continue; }
@@ -1264,7 +1312,6 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
     if s.cd.port.is_none() {
         if let Some(p) = feed {
             s.cd.port = Some(p.clone());
-            s.cd.feed_port = true;
             match open_port(s) {
                 Ok(()) => {
                     opened = true;
@@ -1274,7 +1321,6 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                 Err(e) => {
                     eprintln!("Note: gpsfeed's query port \"{p}\" could not be used ({e}); using the receiver's own port");
                     s.cd.port = None;
-                    s.cd.feed_port = false;
                 }
             }
         }
