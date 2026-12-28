@@ -255,7 +255,8 @@ usage: gpsfeed [options]
 
   -a, --autobaud       find the receiver's rate: listen at -B (or \"baud rate\") first, then at the other rates between
                        [gpsctl] autobaud minimum and maximum, at the start and whenever the data turns
-                       garbled (it only listens; nothing is sent while looking)
+                       garbled (it listens; with source = ubx, one poll is sent
+                       at the first rate at the start)
   -B, --baud=RATE      serial rate of the receiver (default: \"baud rate\" in
                        gpsctl.conf, else 115200); with -a, the first rate tried
   -c, --config=FILE    configuration file (default $GPSCTL_CONF, else /etc/gpsctl.conf)
