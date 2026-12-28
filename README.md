@@ -354,11 +354,14 @@ there, and `gpsctl -Q` uses it:
   reported: a real receiver never acknowledges a reset, and the 0.2 s is added to those commands.
 * The port is `root:` the group of the receiver's own port (so whoever can use `/dev/ttyAMA0` can query), mode 0660;
   `query group` in `[gpsfeed]` names another group.  gpsctl only accepts a query port that is a pty owned by root.
-* While nobody has the port open gpsfeed ignores it, and it keeps feeding chrony during a query.  Queries
-  are not answered while the receiver's port is down or garbled (gpsctl times out).  Known limit: if several
-  gpsctl processes query at once they see each other's replies.  gpsfeed removes the link when it stops on SIGTERM or SIGINT; after
-  a kill -9 the link is stale, and gpsctl finds the pty gone and uses the receiver's own port; gpsfeed makes the link afresh at its next start.  The C program's query port was tried on a Raspberry Pi 5 with an M8Q (all five queries, a
-  refused `--save_config`, `chronyc tracking` stayed at PPS with sub-microsecond offsets); the Rust one has only run against a fake receiver.
+* While nobody has the port open gpsfeed ignores it, and it keeps feeding chrony during a query. Queries are not
+  answered while the receiver's port is down or garbled (gpsctl times out). Only one gpsctl uses the port at a time:
+  another waits up to 5 s for its turn, then gives up with a "still in use" error. A `gpsctl -e` with no time limit
+  holds the port until it is stopped, so queries (and a status page that makes them) fail meanwhile. gpsfeed removes the
+  link when it stops on SIGTERM or SIGINT; after a kill -9 the link is stale, and gpsctl finds the pty gone and uses the
+  receiver's own port; gpsfeed makes the link afresh at its next start. The C program's query port was tried on a
+  Raspberry Pi 5 with an M8Q (all five queries, a refused `--save_config`, `chronyc tracking` stayed at PPS with
+  sub-microsecond offsets); the Rust one has only run against a fake receiver.
 
 ### A web status page
 
