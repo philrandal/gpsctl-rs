@@ -733,12 +733,13 @@ mod tests {
 
     #[test]
     fn contradictions_are_found() {
-        let text = SHIPPED.replace("source = ubx", "source = nmea").replace("RMC = on", "RMC = off");
+        let nmea_on = SHIPPED.replace("enabled = false", "enabled = true");
+        let text = nmea_on.replace("source = ubx", "source = nmea").replace("RMC = on", "RMC = off");
         let (report, status) = check(&text);
         assert!(report.contains("needs RMC"), "{report}");
         assert_eq!(status, 1);
-        let (report, _) = check(&SHIPPED.replace("Locked pulse length = 500000", "Locked pulse length = 2000000"));
-        assert!(report.contains("2000000 is longer than the Locked pulse period (1000000)"), "{report}");
+        let (report, _) = check(&SHIPPED.replace("Locked pulse length = 125000", "Locked pulse length = 2000000"));
+        assert!(report.contains("2000000 is longer than the Locked pulse period (250000)"), "{report}");
     }
 
     #[test]

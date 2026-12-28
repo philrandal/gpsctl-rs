@@ -58,11 +58,14 @@ fn pause_s(secs: f64) {
 }
 
 /// Listens at `baud` for up to `ms` and says whether a checksum-valid NMEA sentence or UBX frame came through.
-fn listen_at_rate(serial: &mut SttyPort, baud: u32, ms: u64) -> bool {
+fn listen_at_rate(serial: &mut SttyPort, baud: u32, ms: u64, poll: bool) -> bool {
     if set_baud(serial, baud).is_err() {
         return false;
     }
     trace("flush receive buffer"); // (set_baud has done it)
+    if poll {
+        let _ = serial.write_all(&pvt_rate_poll());
+    }
     let mut det = Detector::new();
     let end = Instant::now() + Duration::from_millis(ms);
     while Instant::now() < end {
@@ -80,13 +83,14 @@ fn listen_at_rate(serial: &mut SttyPort, baud: u32, ms: u64) -> bool {
 }
 
 /// Tries `first`, then the standard rates from the top; the port is left at the rate that has valid data, or at the last
-/// one tried.  Nothing is sent while looking.
-fn find_rate(serial: &mut SttyPort, first: u32, min: u32, max: u32, verbose: u32) -> Option<u32> {
+/// one tried.  Nothing is sent while looking, with one exception: with source = ubx the receiver may have NMEA off and say
+/// nothing until asked, so a start-up search sends one read-only poll (`poll`) at the first, expected, rate only.
+fn find_rate(serial: &mut SttyPort, first: u32, min: u32, max: u32, verbose: u32, poll: bool) -> Option<u32> {
     for b in rates_to_try(first, min, max) {
         if verbose > 0 {
             eprintln!("gpsfeed: listening at {b} baud");
         }
-        if listen_at_rate(serial, b, 1500) {
+        if listen_at_rate(serial, b, 1500, poll && b == first) {
             return Some(b);
         }
     }
@@ -231,7 +235,7 @@ fn run() -> i32 {
         open_failed = false;
         serial.set_exclusive();
         if autobaud {
-            match find_rate(&mut serial, cur_baud, min_baud, max_baud, verbose) {
+            match find_rate(&mut serial, cur_baud, min_baud, max_baud, verbose, use_ubx) {
                 Some(found) => {
                     eprintln!("gpsfeed: receiver found at {found} baud{}", if found != baud { " (not the expected rate)" } else { "" });
                     cur_baud = found;
@@ -250,7 +254,7 @@ fn run() -> i32 {
         while !STOP.load(Ordering::SeqCst) {
             if autobaud && feed.garbled(mono()) && mono() >= next_sweep {
                 eprintln!("gpsfeed: data at {cur_baud} baud is not valid NMEA or UBX; searching for the receiver's rate");
-                match find_rate(&mut serial, cur_baud, min_baud, max_baud, verbose) {
+                match find_rate(&mut serial, cur_baud, min_baud, max_baud, verbose, false) { // (known wrong rate: no poll)
                     Some(found) => {
                         eprintln!("gpsfeed: receiver found at {found} baud");
                         cur_baud = found;

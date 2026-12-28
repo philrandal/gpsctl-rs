@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "3.1.3";
+pub const VERSION: &str = "3.1.4";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -363,6 +363,7 @@ struct ClientData {
     ubx_synchronized: bool,
     nmea_applied: bool,
     nmea_given: bool, // -n was on the command line
+    query_busy: bool, // gpsfeed's query port was held by someone else for too long
     feed_port: bool,  // the open port is gpsfeed's query port
     port_lock: Option<std::fs::File>, // held while gpsfeed's query port is in use
     validate: Option<String>, // --validate[=file]: nothing is done but check a file; empty if none was named with it
@@ -485,7 +486,8 @@ fn is_query_port(s: &Session, port: &str) -> bool {
 /// go and the next taking the lock, and a waiter that looks less often than that can miss every one.
 const QUERY_LOCK_WAIT_MS: u64 = 5000;
 const QUERY_LOCK_RETRY_MS: u64 = 2;
-fn lock_query_port(port: &str) -> Result<std::fs::File, String> {
+/// None: someone else held it for too long, and two readers would each get only some of the bytes, and spoil both.
+fn lock_query_port(port: &str) -> Result<Option<std::fs::File>, String> {
     use std::os::fd::AsRawFd;
     extern "C" {
         fn flock(fd: i32, operation: i32) -> i32;
@@ -499,12 +501,11 @@ fn lock_query_port(port: &str) -> Result<std::fs::File, String> {
     // SAFETY: the descriptor belongs to `file`, which outlives the call
     while unsafe { flock(file.as_raw_fd(), LOCK_EX_NB) } != 0 {
         if start.elapsed().as_millis() >= u128::from(QUERY_LOCK_WAIT_MS) {
-            eprintln!("Note: gpsfeed's query port \"{port}\" is still in use after {} s; carrying on anyway", QUERY_LOCK_WAIT_MS / 1000);
-            break;
+            return Ok(None);
         }
         std::thread::sleep(std::time::Duration::from_millis(QUERY_LOCK_RETRY_MS));
     }
-    Ok(file)
+    Ok(Some(file))
 }
 
 fn open_port(s: &mut Session) -> Result<(), String> {
@@ -514,7 +515,14 @@ fn open_port(s: &mut Session) -> Result<(), String> {
     s.cd.feed_port = query_port;
     s.cd.port_lock = None;
     if query_port {
-        s.cd.port_lock = Some(lock_query_port(&port).map_err(|e| format!("can't open \"{port}\": {e}"))?);
+        s.cd.port_lock = lock_query_port(&port).map_err(|e| format!("can't open \"{port}\": {e}"))?;
+        if s.cd.port_lock.is_none() {
+            s.cd.query_busy = true;
+            return Err(format!(
+                "gpsfeed's query port \"{port}\" is still in use after {} s (by an echo, perhaps); try again later",
+                QUERY_LOCK_WAIT_MS / 1000
+            ));
+        }
     }
     if !s.cd.shared_port && !query_port {
         let others = other_users(&port);
@@ -923,6 +931,10 @@ impl EchoFilter {
 
 fn action_echo(s: &mut Session) -> Result<(), Chain> {
     if v2!(s) { println!("Starting echo..."); }
+    // an echo of nothing is a puzzle, so say why it may be one...
+    if s.cd.nmea == 0 && !s.cd.nmea_given {
+        eprintln!("Note: [NMEA] enabled = false in the configuration, so there may be no NMEA to echo");
+    }
     apply_nmea_best_effort(s);
     let mut filter = EchoFilter::default();
     let start = Instant::now();
@@ -1091,7 +1103,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut s = Session {
         cd: ClientData {
             verbosity, sync_method, port: None, baud: 0, min_baud, max_baud, new_baud: 0, config_baud: config_baud_rate, nmea, json: false, echo_seconds: 0,
-            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, nmea_given: false, feed_port: false, port_lock: None, validate: None, config: None, exit_status: 0,
+            query: Query::Fix, shared_port: false, ubx_synchronized: false, nmea_applied: false, nmea_given: false, query_busy: false, feed_port: false, port_lock: None, validate: None, config: None, exit_status: 0,
         },
         cfg,
         u: None,
@@ -1318,6 +1330,8 @@ fn process(s: &mut Session, args: &[String]) -> Result<(), Chain> {
                     feed_used = true;
                     if v2!(s) { println!("Using gpsfeed's query port (-p {} to use the receiver's own port)", s.cfg.get("gpsctl:port").unwrap_or("/dev/serial0")); }
                 }
+                // a busy query port means gpsfeed is running, so its receiver's port is not for us either...
+                Err(e) if s.cd.query_busy => die(&e),
                 Err(e) => {
                     eprintln!("Note: gpsfeed's query port \"{p}\" could not be used ({e}); using the receiver's own port");
                     s.cd.port = None;
