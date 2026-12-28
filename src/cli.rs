@@ -932,7 +932,7 @@ impl EchoFilter {
 fn action_echo(s: &mut Session) -> Result<(), Chain> {
     if v2!(s) { println!("Starting echo..."); }
     // an echo of nothing is a puzzle, so say why it may be one...
-    if s.cd.nmea == 0 && !s.cd.nmea_given && s.cd.verbosity >= 1 {
+    if s.cd.nmea == 0 && !s.cd.nmea_given {
         eprintln!("Note: [NMEA] enabled = false in the configuration, so there may be no NMEA to echo");
     }
     apply_nmea_best_effort(s);
