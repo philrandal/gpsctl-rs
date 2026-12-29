@@ -16,7 +16,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "gpsctl";
-pub const VERSION: &str = "3.1.4";
+pub const VERSION: &str = "3.1.5";
 
 /// What `--version` prints: the version, then when and for what the binary was built (the build date and compiler come
 /// from build.rs; the architecture is that of the target, so a cross build says so).  The C program prints the same
@@ -931,11 +931,12 @@ impl EchoFilter {
 
 fn action_echo(s: &mut Session) -> Result<(), Chain> {
     if v2!(s) { println!("Starting echo..."); }
-    // an echo of nothing is a puzzle, so say why it may be one...
-    if s.cd.nmea == 0 && !s.cd.nmea_given {
-        eprintln!("Note: [NMEA] enabled = false in the configuration, so there may be no NMEA to echo");
-    }
     apply_nmea_best_effort(s);
+    // an echo of nothing is a puzzle, so say why it may be one.  Ask the receiver: the configuration file may have been
+    // changed since the receiver was last set up.  If it doesn't answer, say nothing...
+    if let Ok(false) = commands::nmea_enabled(s.u.as_mut().unwrap()) {
+        eprintln!("Note: NMEA output is off on the receiver, so there may be no NMEA to echo");
+    }
     let mut filter = EchoFilter::default();
     let start = Instant::now();
     let max = Duration::from_secs(s.cd.echo_seconds.max(0) as u64);
