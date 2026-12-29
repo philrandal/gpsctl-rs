@@ -82,6 +82,12 @@ pub fn set_nmea_data<T: Transport>(u: &mut Ubx<T>, on: bool) -> R {
     set_nmea_data_say(u, on, &mut |_, _| {})
 }
 
+/// Asks the receiver whether NMEA is among its UART's output protocols.
+pub fn nmea_enabled<T: Transport>(u: &mut Ubx<T>) -> Result<bool, String> {
+    let cur = poll(u, 0x06, 0x00, &[cfg_prt::UART_PORT_ID], CFG_MAX_MS, "CFG-PRT poll")?;
+    cfg_prt::nmea_out(&cur).map_err(|t| too_short("CFG-PRT", t.needed, t.got))
+}
+
 /// `set_nmea_data`, also giving what C prints (`say(lowest verbosity that prints it, text)`).
 pub fn set_nmea_data_say<T: Transport>(u: &mut Ubx<T>, on: bool, say: &mut dyn FnMut(u8, String)) -> R {
     let onoff = if on { "on" } else { "off" };
