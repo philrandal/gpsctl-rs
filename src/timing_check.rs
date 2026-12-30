@@ -135,6 +135,15 @@ pub fn evaluate(rc: &ReceiverConfig, hw: Option<Hardware>, fix: Result<(Fix, Opt
     // the NMEA messages, against the ones configure_for_timing would leave on...
     let mut nm = Mismatches::default();
     let mut on_list: Vec<&str> = Vec::new();
+    // whether NMEA is sent at all comes first: the sentences chosen below mean nothing while it is off.  [NMEA] enabled
+    // may be left unset (or not understood), to leave the receiver's setting alone...
+    let exp_enabled = cfg.get("nmea:enabled").and_then(|_| {
+        let (a, b) = (cfg.bool("nmea:enabled", false, warn), cfg.bool("nmea:enabled", true, &mut Vec::new()));
+        (a == b).then_some(a)
+    });
+    if let Some(expected) = exp_enabled.filter(|e| *e != rc.nmea_enabled) {
+        nm.add(format!("NMEA output is {}, the configuration says {}", if rc.nmea_enabled { "on" } else { "off" }, if expected { "on" } else { "off" }));
+    }
     for (i, (name, key, default)) in NMEA_MSGS.iter().enumerate() {
         let expected = cfg.bool(key, *default, warn);
         let got = rc.nmea_msgs[i];
@@ -143,7 +152,10 @@ pub fn evaluate(rc: &ReceiverConfig, hw: Option<Hardware>, fix: Result<(Fix, Opt
         }
         if expected { on_list.push(name); }
     }
-    let nm_ok = if on_list.is_empty() {
+    let nm_ok = if !rc.nmea_enabled {
+        format!("off{} (sentences selected for when on: {})", if exp_enabled == Some(false) { ", as the configuration says" } else { "" },
+                if on_list.is_empty() { "none".to_string() } else { on_list.join(", ") })
+    } else if on_list.is_empty() {
         "matches the configuration (all off)".to_string()
     } else {
         format!("matches the configuration ({} on, the rest off)", on_list.join(", "))
@@ -241,6 +253,7 @@ mod tests {
             time_pulse0_enabled: true, lock_gps_freq: true, locked_other_set: true, is_freq: false, is_length: true,
             align_to_tow: true, polarity: true, grid_utc_tnss: 0,
             nmea_msgs: [false, false, false, false, true, false, false, false, true],
+            nmea_enabled: true,
             ..ReceiverConfig::default()
         }
     }
@@ -273,6 +286,27 @@ mod tests {
         assert_eq!(find(&checks, "Time pulse").detail, "UTC time base, UTC parameters available, next edge quantization error -1.681 ns");
         assert_eq!(find(&checks, "Hardware").detail, "antenna OK (power on), jamming OK, noise 85, AGC 52.3%");
         assert!(warn.is_empty());
+    }
+
+    fn nmea_check(on: bool, configured: Option<&str>) -> Check {
+        let mut cfg = Config::new();
+        if let Some(v) = configured { cfg.set("nmea:enabled", v); }
+        let rc = ReceiverConfig { nmea_enabled: on, ..matching_receiver() };
+        let checks = evaluate(&rc, good_hw(), Ok((pvt(7, 30), good_pulse())), &cfg, &mut vec![]);
+        find(&checks, "NMEA output").clone()
+    }
+
+    #[test]
+    fn nmea_output_off_is_not_reported_as_sending() {
+        let off = nmea_check(false, Some("false"));
+        assert_eq!(off.status, Status::Pass);
+        assert_eq!(off.detail, "off, as the configuration says (sentences selected for when on: RMC, ZDA)");
+        assert_eq!(nmea_check(false, None).detail, "off (sentences selected for when on: RMC, ZDA)");
+        let wrong = nmea_check(false, Some("true"));
+        assert_eq!(wrong.status, Status::Fail);
+        assert_eq!(wrong.detail, "NMEA output is off, the configuration says on");
+        assert_eq!(nmea_check(true, Some("false")).status, Status::Fail);
+        assert_eq!(nmea_check(true, None).status, Status::Pass);
     }
 
     fn min_cno_check(rc_min: Option<u8>, configured: &str) -> Check {
