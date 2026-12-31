@@ -1,8 +1,8 @@
-<h1 align="center"><b>gpsctl-rs 3.1.6</b></h1>
+<h1 align="center"><b>gpsctl-rs 3.1.7</b></h1>
 
 A Rust port of [gpsctl](https://github.com/philrandal/gpsctl), a utility for configuring and querying u-blox GPS
 receivers from a Raspberry Pi (or any Linux host) over a serial port. It has the same options, configuration file,
-output, JSON and exit status as release 3.1.6 of the C program, and uses only the Rust standard library (no crates).
+output, JSON and exit status as release 3.1.7 of the C program, and uses only the Rust standard library (no crates).
 
 ## What is gpsctl?
 *gpsctl* is a utility for Raspberry Pi computers using a u-blox GPS board. The original author's rig was a
@@ -484,19 +484,21 @@ one line per check.  For example:
     PASS  Navigation engine: matches the configuration
     PASS  Time pulse settings: matches the configuration
     PASS  NMEA output: matches the configuration (RMC, ZDA on, the rest off)
+    PASS  Satellites: matches the configuration (GPS, Galileo, GLONASS on, the rest off)
     PASS  Hardware: antenna OK (power on), jamming OK, noise 85, AGC 52.3%
     PASS  Fix: valid, 3D, 13 satellites used
     PASS  Time: valid and resolved
     PASS  Time accuracy: 8 ns (limit 1000 ns)
     PASS  Time pulse: UTC time base, UTC parameters available, next edge quantization error -8.415 ns
-    Timing check: 8 passed, 0 failed, 0 skipped
+    Timing check: 9 passed, 0 failed, 0 skipped
 
-* The first three compare the receiver with the settings in `gpsctl.conf`, the ones `--configure_for_timing` would
+* The first four compare the receiver with the settings in `gpsctl.conf`, the ones `--configure_for_timing` would
   apply: the navigation engine (dynamic model, fix mode, elevation, DoP and accuracy masks, C/No thresholds, the minimum satellite C/No if one
   is set, UTC standard), the time pulse (delays, periods and lengths, and its fixed settings: enabled, locked to GNSS, aligned to the
-  top of the second, rising edge, UTC time grid), and which NMEA sentences are on.  A difference is described
-  (`dynamic model is Portable, the configuration says Stationary`); after the first three, the rest are only counted.
-  The fixed altitude is not compared (it only matters for 2D fixes), and neither are the satellite systems.
+  top of the second, rising edge, UTC time grid), whether NMEA output is on and which sentences are selected, and which satellite
+  systems are on, with the channel limits of those that are.  A difference is described
+  (`dynamic model is Portable, the configuration says Stationary`); after three in one line, the rest are only counted.
+  The fixed altitude is not compared (it only matters for 2D fixes).
 * **Hardware** asks the receiver for UBX-MON-HW (also `-Q hardware`) and fails if the antenna supervisor reports a
   short or open circuit, or the interference monitor reports a warning or critical state.  A receiver without an
   antenna supervisor reports the antenna as unknown, and one with the interference monitor off reports "unknown or
@@ -505,7 +507,7 @@ one line per check.  For example:
 * The last four look at the receiver now: a valid fix, a valid and fully resolved time, a time accuracy of at most
   1000 ns (a receiver that has locked reports tens of nanoseconds), and the time pulse's time base being UTC with UTC
   parameters available (from `-Q fix`'s time pulse line; `SKIP` if the receiver does not answer).
-* Any `FAIL` makes gpsctl exit with an error (`timing check failed: 1 of 8 checks failed`), so scripts can test it.
+* Any `FAIL` makes gpsctl exit with an error (`timing check failed: 1 of 9 checks failed`), so scripts can test it.
   A `SKIP` is not a failure.  The output is plain text; `-j` does not change it.
 * Run it after `--configure_for_timing` (options run in a fixed order, so
   `gpsctl -a --configure_for_timing --check_timing` does both).  Right after a cold start the receiver may
@@ -748,7 +750,7 @@ it matches ([gpsctl](https://github.com/philrandal/gpsctl)).
 
 `gpsctl -V` (or `--version`) also says when and for what the program was built, which helps when reporting a problem:
 
-    gpsctl version 3.1.6
+    gpsctl version 3.1.7
     built 2026-12-15 08:34:37 UTC
     architecture aarch64, 64-bit, little-endian
     compiler rustc 1.100.1

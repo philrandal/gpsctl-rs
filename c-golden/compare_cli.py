@@ -246,6 +246,8 @@ S("check timing no cfg-navx5", P + ["--check_timing"], {**NK, "0623": b"-"})
 S("check timing no cfg-navx5 -vv", P + ["--check_timing", "-vv"], {**NK, "0623": b"-"})
 S("check timing short cfg-navx5", P + ["--check_timing"], {**NK, "0623": navx5()[:39]})
 S("check timing nav and min cno differ", P + ["--check_timing"], {**NK, "0624": bytes.fromhex("ffff0302" "00000000" "01000000" "1400" "6400" "6400" "2800" "2800" "003c0814" "0000" "0000" "03" "0000000000"), "0623": navx5(10)})
+gnss_wrong = gnss.replace(bytes.fromhex("01010300 00000101"), bytes.fromhex("01010300 01000101")).replace(bytes.fromhex("02040800 01000101"), bytes.fromhex("02040600 01000101"))   # SBAS on, Galileo at most 6 channels
+S("check timing satellites differ", P + ["--check_timing"], {**NK, "063e": gnss_wrong})
 S("timing min cno from receiver at 6", P + ["--configure_for_timing"], {**KEYS, "0623": navx5(6)}, stateful=True)
 S("timing silent navx5", P + ["--configure_for_timing"], {**KEYS, "0623": b"-"}, stateful=True)
 S("timing short navx5", P + ["--configure_for_timing"], {**KEYS, "0623": navx5()[:39]}, stateful=True)

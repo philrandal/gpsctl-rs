@@ -93,7 +93,7 @@ impl Settings {
         self.beidou.enabled || self.galileo.enabled
     }
 
-    fn for_id(&self, id: u8) -> Option<&Constellation> {
+    pub fn for_id(&self, id: u8) -> Option<&Constellation> {
         Some(match id {
             0 => &self.gps,
             1 => &self.sbas,
