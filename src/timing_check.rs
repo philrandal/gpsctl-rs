@@ -162,6 +162,29 @@ pub fn evaluate(rc: &ReceiverConfig, hw: Option<Hardware>, fix: Result<(Fix, Opt
     };
     checks.push(nm.into_check("NMEA output", nm_ok));
 
+    // the satellite systems, against the ones config_satellites would set up...
+    let mut sm = Mismatches::default();
+    let mut sat_list: Vec<&str> = Vec::new();
+    let exp = crate::cfg_gnss::Settings::from_config(cfg, warn);
+    for got in &rc.gnss {
+        let Some(want) = exp.for_id(got.id) else { continue };    // one that is not configured
+        let sat = crate::nav_sat::gnss_name(got.id);
+        let on_off = |b: bool| if b { "on" } else { "off" };
+        if got.enabled != want.enabled {
+            sm.add(format!("{sat} is {}, the configuration says {}", on_off(got.enabled), on_off(want.enabled)));
+        }
+        if !want.enabled { continue; }    // the channel limits of a system that is off do not matter
+        if got.min_chnnls != want.min_ch {
+            sm.add(format!("{sat} minimum channels is {}, the configuration says {}", got.min_chnnls, want.min_ch));
+        }
+        if got.max_chnnls != want.max_ch {
+            sm.add(format!("{sat} maximum channels is {}, the configuration says {}", got.max_chnnls, want.max_ch));
+        }
+        sat_list.push(sat);
+    }
+    let sat_ok = format!("matches the configuration ({} on, the rest off)", if sat_list.is_empty() { "none".to_string() } else { sat_list.join(", ") });
+    checks.push(sm.into_check("Satellites", sat_ok));
+
     // the receiver's hardware: the antenna supervisor and the interference monitor.  A short or open antenna, or jamming
     // that the receiver reports as a warning or worse, is a failure; a receiver without an antenna supervisor reports
     // "unknown", and one with the interference monitor off reports "unknown or monitoring off", neither a failure.
@@ -254,6 +277,8 @@ mod tests {
             align_to_tow: true, polarity: true, grid_utc_tnss: 0,
             nmea_msgs: [false, false, false, false, true, false, false, false, true],
             nmea_enabled: true,
+            gnss: [(0, 8, 16, true), (1, 1, 3, false), (2, 4, 8, true), (3, 8, 16, false), (6, 8, 14, true)].iter()
+                .map(|&(id, min_chnnls, max_chnnls, enabled)| queries::GnssRec { id, min_chnnls, max_chnnls, enabled }).collect(),
             ..ReceiverConfig::default()
         }
     }
@@ -280,7 +305,7 @@ mod tests {
     fn a_matching_receiver_passes_everything() {
         let mut warn = vec![];
         let checks = evaluate(&matching_receiver(), good_hw(), Ok((pvt(7, 30), good_pulse())), &Config::new(), &mut warn);
-        assert_eq!(checks.len(), 8);
+        assert_eq!(checks.len(), 9);
         assert!(checks.iter().all(|c| c.status == Status::Pass), "{checks:?}");
         assert_eq!(find(&checks, "NMEA output").detail, "matches the configuration (RMC, ZDA on, the rest off)");
         assert_eq!(find(&checks, "Time pulse").detail, "UTC time base, UTC parameters available, next edge quantization error -1.681 ns");
@@ -307,6 +332,28 @@ mod tests {
         assert_eq!(wrong.detail, "NMEA output is off, the configuration says on");
         assert_eq!(nmea_check(true, Some("false")).status, Status::Fail);
         assert_eq!(nmea_check(true, None).status, Status::Pass);
+    }
+
+    #[test]
+    fn satellite_systems_are_compared() {
+        let run = |rc: &ReceiverConfig, cfg: &Config| {
+            find(&evaluate(rc, good_hw(), Ok((pvt(7, 30), good_pulse())), cfg, &mut vec![]), "Satellites").clone()
+        };
+        let good = run(&matching_receiver(), &Config::new());
+        assert_eq!(good.detail, "matches the configuration (GPS, Galileo, GLONASS on, the rest off)");
+        let mut rc = matching_receiver();
+        rc.gnss[1].enabled = true;
+        rc.gnss[2].max_chnnls = 6;
+        rc.gnss[3].max_chnnls = 2;    // off, so its channels are not compared
+        let wrong = run(&rc, &Config::new());
+        assert_eq!(wrong.status, Status::Fail);
+        assert_eq!(wrong.detail, "SBAS is on, the configuration says off; Galileo maximum channels is 6, the configuration says 8");
+        // BeiDou and GLONASS both asked for: GLONASS wins unless BeiDou is preferred
+        let mut cfg = Config::new();
+        cfg.set("beidou:enabled", "true");
+        assert_eq!(run(&matching_receiver(), &cfg).status, Status::Pass);
+        cfg.set("gpsctl:prefer beidou to glonass if both enabled", "true");
+        assert_eq!(run(&matching_receiver(), &cfg).detail, "BeiDou is off, the configuration says on; GLONASS is on, the configuration says off");
     }
 
     fn min_cno_check(rc_min: Option<u8>, configured: &str) -> Check {
@@ -413,7 +460,7 @@ the configuration says 3D only; minimum elevation is 10 degrees, the configurati
     #[test]
     fn a_failed_fix_poll_is_a_failed_check_and_skips_the_rest() {
         let checks = evaluate(&matching_receiver(), good_hw(), Err("Problem receiving poll response".to_string()), &Config::new(), &mut vec![]);
-        assert_eq!(checks.len(), 8);
+        assert_eq!(checks.len(), 9);
         assert_eq!(find(&checks, "Fix").detail, "no fix information from the GPS: Problem receiving poll response");
         assert_eq!(checks.iter().filter(|c| c.status == Status::Skip).count(), 3);
         assert_eq!(find(&checks, "Hardware").status, Status::Pass);
